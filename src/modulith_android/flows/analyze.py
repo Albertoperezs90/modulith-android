@@ -48,5 +48,5 @@ def run(repo_root: Path, out_dir: Path, config: ModulithConfig) -> dict[str, Pat
     )
 
     json_path = write_json(out_dir, snapshot, bundle)
-    html_path = write_html(out_dir, snapshot, bundle)
+    html_path = write_html(out_dir, snapshot, bundle, list(config.layers.names))
     return {"json": json_path, "html": html_path}

@@ -64,7 +64,57 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
     return rows, dict(counts)
 
 
-def write_html(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> Path:
+# Known Android layer names get their canonical colour; any extra layer the
+# user defines falls through to the neutral palette below.
+_LAYER_PALETTE: dict[str, tuple[str, str]] = {
+    "app": ("#ddd", "#444"),
+    "core": ("#cfe5ff", "#0a3069"),
+    "data": ("#ffd8a8", "#7d2f00"),
+    "feature": ("#c3f0c5", "#0e4d11"),
+}
+
+_LAYER_FALLBACK_PALETTE: tuple[tuple[str, str], ...] = (
+    ("#e6e6e6", "#444"),
+    ("#dbeafe", "#1e3a8a"),
+    ("#fde68a", "#7c3a02"),
+    ("#fbcfe8", "#831843"),
+    ("#bbf7d0", "#14532d"),
+)
+
+
+def _layer_palette_for(name: str, fallback_index: int) -> tuple[str, str]:
+    if name in _LAYER_PALETTE:
+        return _LAYER_PALETTE[name]
+    return _LAYER_FALLBACK_PALETTE[fallback_index % len(_LAYER_FALLBACK_PALETTE)]
+
+
+def _layer_css_block(layer_names: list[str]) -> str:
+    """Render one ``.layer.<name> { background; color }`` rule per layer."""
+    rules: list[str] = []
+    fallback_idx = 0
+    for name in layer_names:
+        bg, fg = _layer_palette_for(name, fallback_idx)
+        if name not in _LAYER_PALETTE:
+            fallback_idx += 1
+        rules.append(f"    .layer.{name}     {{ background: {bg}; color: {fg}; }}")
+    return "\n".join(rules)
+
+
+def _layer_buttons_html(layer_names: list[str]) -> str:
+    """Render the Unused-deps filter bar buttons: one ``All`` button plus one
+    per layer name in the supplied order."""
+    parts = ['<button data-layer="all" class="active">All</button>']
+    for name in layer_names:
+        parts.append(f'<button data-layer="{name}">{name}</button>')
+    return "\n      ".join(parts)
+
+
+def write_html(
+    out_dir: Path,
+    snapshot: GraphSnapshot,
+    bundle: MetricBundle,
+    layer_names: list[str],
+) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics = [
         {
@@ -121,7 +171,12 @@ def write_html(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
         "visibility_modules": visibility_modules,
     }
     path = out_dir / "module-graph.html"
-    path.write_text(_TEMPLATE.replace("__DATA__", json.dumps(data)))
+    rendered = (
+        _TEMPLATE.replace("__LAYER_CSS__", _layer_css_block(layer_names))
+        .replace("__LAYER_BUTTONS__", _layer_buttons_html(layer_names))
+        .replace("__DATA__", json.dumps(data))
+    )
+    path.write_text(rendered)
     return path
 
 
@@ -151,10 +206,7 @@ _TEMPLATE = """<!doctype html>
     tr.row.selected { background: #ddf4ff; }
     code { font: 13px/1 ui-monospace, "SF Mono", Menlo, monospace; }
     .layer { display: inline-block; min-width: 56px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; text-align: center; }
-    .layer.app     { background: #ddd; color: #444; }
-    .layer.core    { background: #cfe5ff; color: #0a3069; }
-    .layer.data    { background: #ffd8a8; color: #7d2f00; }
-    .layer.feature { background: #c3f0c5; color: #0e4d11; }
+__LAYER_CSS__
     .verdict { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
     .verdict.internalize_candidate { background: #c3f0c5; color: #0e4d11; }
     .verdict.keep_public_contract  { background: #cfe5ff; color: #0a3069; }
@@ -261,11 +313,7 @@ _TEMPLATE = """<!doctype html>
     <h2>Unused project dependencies</h2>
     <p class="muted">Reported by the Dependency Analysis Gradle Plugin. The source module declares the target on the listed configuration but no compile-time reference was found. Read the reason text — the plugin flags resource-only and kapt edges as false positives; hand-check before removing.</p>
     <nav id="unused-tabs" class="section-tabs">
-      <button data-layer="all" class="active">All</button>
-      <button data-layer="core">core</button>
-      <button data-layer="data">data</button>
-      <button data-layer="feature">feature</button>
-      <button data-layer="app">app</button>
+      __LAYER_BUTTONS__
     </nav>
     <table id="unused-deps">
       <thead><tr>
