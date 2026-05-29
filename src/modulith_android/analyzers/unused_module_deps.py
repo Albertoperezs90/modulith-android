@@ -60,12 +60,16 @@ _TEST_SOURCE_DIRS: tuple[str, ...] = (
     "src/testFixtures",
 )
 
-# Configurations whose edges we should never flag — annotation processors run
-# at compile time without showing up as regular `import` statements.
+# Configurations whose edges we should never flag — annotation processors and
+# lint-check publishers run at compile/lint time without showing up as regular
+# ``import`` statements in the consumer's source.
 _PROCESSOR_PREFIXES: tuple[str, ...] = (
     "ksp",
     "kapt",
     "annotationProcessor",
+    "lintChecks",
+    "lintPublish",
+    "coreLibraryDesugaring",
 )
 
 # Configurations that count as test-only. We treat any other configuration

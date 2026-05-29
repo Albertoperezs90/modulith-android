@@ -444,6 +444,31 @@ class UnusedModuleDepsTest(unittest.TestCase):
             findings = unused_module_deps.run(repo, [":a", ":b"])
         self.assertEqual(findings, [])
 
+    def test_lint_checks_dependency_is_never_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _write_settings(repo, [":a", ":b"])
+            _write_module(
+                repo,
+                ":a",
+                build='dependencies {\n    lintChecks(project(":b"))\n}\n',
+                main_files={
+                    "com/example/a/Standalone.kt": (
+                        "package com.example.a\nclass Standalone\n"
+                    )
+                },
+            )
+            _write_module(
+                repo,
+                ":b",
+                build="",
+                main_files={
+                    "com/example/b/CustomLint.kt": "package com.example.b\nclass CustomLint\n"
+                },
+            )
+            findings = unused_module_deps.run(repo, [":a", ":b"])
+        self.assertEqual(findings, [])
+
     def test_findings_are_sorted_deterministically(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
