@@ -2,7 +2,7 @@
 
 Architectural audit tool for multi-module Gradle Android projects. Detects cycles, layer violations, visibility issues, unused dependencies, and impact cascades; emits a self-contained HTML report.
 
-> Status: early bootstrap. Extraction in progress from a private in-repo prototype.
+> Status: early bootstrap. v0.1.0 is in development.
 
 ## Quickstart (planned)
 
@@ -14,8 +14,8 @@ uvx --from modulith-android modulith-android        # runs the analysis
 
 ## Roadmap
 
-- [ ] Extract analyzer core (parsers, cycles, metrics, violations, cascades, visibility, DAGP ingest).
-- [ ] Parameterize every project-specific assumption (root package, layer names, forbidden pairs, target modules) behind a single `modulith.toml`.
+- [ ] Analyzer core: parsers, cycles, metrics, violations, cascades, visibility audit, DAGP ingest.
+- [ ] Single `modulith.toml` drives every project-specific assumption (root package, layer names, forbidden pairs, target modules).
 - [ ] Wizard with auto-detect: scans the repo and pre-fills sensible defaults.
 - [ ] Publish to PyPI as `modulith-android`.
 
