@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] — 2026-05-30
+
+### Changed
+
+- Replaced the optional Dependency Analysis Gradle Plugin integration with a
+  built-in `unused_module_deps` analyzer. The tool is now fully
+  self-contained — no third-party Gradle plugin required for any feature.
+- The "Unused deps" tab in the HTML report is now "Unused module
+  dependencies" and reports unused `project(":...")` declarations only.
+  Findings carry a `severity` of `unused`, `unused_api_passthrough`, or
+  `unused_in_tests`.
+- The wizard dropped its DAGP-report question; `modulith-android init` now
+  asks four questions instead of five.
+
+### Removed
+
+- `analyzers/dagp_ingest.py` and all references to DAGP's
+  `build-health-report.json`.
+- External-Maven-dep auditing and configuration-mistake detection are out
+  of scope. See the README's Scope section for the rationale.
+
 ## [0.1.0] — initial release
 
 ### Added

@@ -15,13 +15,13 @@
 
 ---
 
-Point it at **any** Gradle Android repo. It parses your `settings.gradle[.kts]`, walks every module's build file, optionally ingests the Dependency Analysis Gradle Plugin report, scans your Kotlin/Java sources for cross-module imports, and produces a **single self-contained HTML file** with:
+Point it at **any** Gradle Android repo. It parses your `settings.gradle[.kts]`, walks every module's build file, scans your Kotlin/Java sources for cross-module imports, and produces a **single self-contained HTML file** with:
 
 - 🕸️ **Module graph** — every `:layer:name` module and its dependency edges, colour-coded by layer.
 - 🔁 **Cycle detection** — Tarjan-based strongly-connected components; any cyclic coupling between modules is flagged.
 - 🚫 **Layer violations** — edges that cross a forbidden layer pair (e.g. `core → feature` under Clean Architecture), with the offending Gradle dependency listed.
 - 👁️ **Visibility audit** — for the modules you choose, every `public` symbol is classified as `internalize_candidate`, `di_required`, `external_consumer`, or `star_import_uncertain` so you know what's actually load-bearing.
-- 🪦 **Unused dependencies** — surfaces the [Dependency Analysis Gradle Plugin](https://github.com/autonomousapps/dependency-analysis-gradle-plugin)'s findings inline next to each module.
+- 🪦 **Unused module dependencies** — flags `project(":foo")` declarations whose target module's packages the consumer's source never imports.
 - 💥 **Impact cascades** — pick a module, see every module that transitively depends on it.
 - 📊 **Rankings** — modules sorted by fan-in, fan-out, instability, and abstractness.
 
@@ -40,10 +40,7 @@ Pre-alpha. **v0.1.0 in active development.** The repository scaffold is in place
 ## 🚀 Quick start
 
 ```sh
-# 1. (optional) populate unused-dependency data
-./gradlew buildHealth -q
-
-# 2. one-shot, no install — needs uv (https://docs.astral.sh/uv/)
+# one-shot, no install — needs uv (https://docs.astral.sh/uv/)
 uvx --from modulith-android modulith-android init   # wizard writes ./modulith.toml
 uvx --from modulith-android modulith-android        # writes build/dependency-graph/index.html
 ```
@@ -76,15 +73,14 @@ Exit codes are **0** on success and **1** on configuration / I/O errors. Finding
 
 ## 🪄 The wizard
 
-`modulith-android init` runs five short questions, each with an auto-detected default. Confirm with Enter; edit anything that looks off.
+`modulith-android init` runs four short questions, each with an auto-detected default. Confirm with Enter; edit anything that looks off.
 
 | # | Question | Auto-detected from |
 |---|----------|---------------------|
 | 1 | **Root package** (e.g. `com.example`) | Scans `.kt`/`.java` files, computes the longest common package prefix. |
 | 2 | **Layer names** (e.g. `core`, `data`, `feature`, `app`) | Reads `settings.gradle[.kts]`, extracts the first segment of each module path. |
-| 3 | **DAGP report location** | Globs `**/build/reports/dependency-analysis/build-health-report.json`. Absence is non-fatal — the Unused deps tab is just empty. |
-| 4 | **Modules to audit for visibility** | Pre-selects all modules in the innermost layer; multi-select to customise. |
-| 5 | **Forbidden layer pairs** | Offers presets (Clean Architecture, MVI/MVVM) or "Custom" for manual entry. |
+| 3 | **Modules to audit for visibility** | Pre-selects all modules in the innermost layer; multi-select to customise. |
+| 4 | **Forbidden layer pairs** | Offers presets (Clean Architecture, MVI/MVVM) or "Custom" for manual entry. |
 
 The wizard prints the generated `modulith.toml` for review and asks before writing.
 
@@ -143,9 +139,8 @@ Missing sections are silently treated as "skip this analysis" — e.g. an absent
 | Python **3.10+** | runs the analyzer | stdlib-only on 3.11+; one backport (`tomli`) on 3.10 |
 | `uv` or `pipx` *(recommended)* | one-shot or isolated install | `pip install --user modulith-android` works too |
 | Gradle project | the analysis target | Groovy or Kotlin DSL `settings.gradle` — both are supported |
-| [Dependency Analysis Gradle Plugin](https://github.com/autonomousapps/dependency-analysis-gradle-plugin) | populates unused-dependency advice | optional — the Unused deps tab is empty without it |
 
-The analyzer itself has **zero runtime dependencies** on Python 3.11+ and exactly one (`tomli`) on Python 3.10. No HTML/JS framework, no JSON schema library, no graph library — pure stdlib.
+The analyzer itself has **zero runtime dependencies** on Python 3.11+ and exactly one (`tomli`) on Python 3.10. No HTML/JS framework, no JSON schema library, no graph library — pure stdlib. No third-party Gradle plugin in the consumer's project either: every feature works against a vanilla Gradle build.
 
 ---
 
@@ -166,8 +161,8 @@ The analyzer itself has **zero runtime dependencies** on Python 3.11+ and exactl
    │      reverse-BFS         → cascades                            │
    │      fan-in/out, etc.    → metrics                             │
    ├────────────────────────────────────────────────────────────────┤
-   │ 4. (optional) ingest build-health-report.json                  │
-   │      → unused-dependency advice per module                     │
+   │ 4. cross-check declared project deps against source imports    │
+   │      → unused module dependencies                              │
    ├────────────────────────────────────────────────────────────────┤
    │ 5. scan public API of audited modules; classify each symbol    │
    │      by external-consumer count + Hilt/Koin DI markers         │
@@ -192,8 +187,8 @@ modulith-android/
 │   ├── parsers/
 │   │   └── gradle_modules.py  settings.gradle[.kts] + build.gradle[.kts] reader
 │   ├── analyzers/
-│   │   ├── dagp_ingest.py     Dependency Analysis Gradle Plugin report reader
-│   │   └── visibility_audit.py  public-API scanner + DI-marker classifier
+│   │   ├── unused_module_deps.py  cross-checks declared project deps against source imports
+│   │   └── visibility_audit.py    public-API scanner + DI-marker classifier
 │   ├── core/
 │   │   ├── model.py           Edge, Module, GraphSnapshot
 │   │   ├── cycles.py          Tarjan SCC
@@ -258,6 +253,12 @@ Tests use stdlib `unittest`; pytest discovers them with no configuration. CI run
 - [ ] **v0.2.0** — JSON export improvements; richer cascade visualisation; configurable Hilt/Koin marker sets.
 - [ ] **v0.3.0** — multi-DSL improvements (KTS multi-line includes, type-safe project accessors).
 - [ ] **v1.0.0** — API stability promise.
+
+---
+
+## 🎯 Scope
+
+modulith-android focuses on **modularity**: graph shape, layer rules, visibility, and unused inter-module dependencies. It does NOT audit external Maven dependencies or Gradle configuration hygiene (`api` vs `implementation`, scope choices). For that, plugins like the [Dependency Analysis Gradle Plugin](https://github.com/autonomousapps/dependency-analysis-gradle-plugin) are excellent companions and orthogonal to what this tool does.
 
 ---
 
