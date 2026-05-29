@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] — 2026-05-30
+
+### Added
+
+- Per-phase progress logging on stderr. A `[N/M]` counter prints the
+  current analysis stage along with quantitative facts ("97 modules
+  found", "16 violations") and a final `✓ done in Xs` summary. ANSI
+  colour is auto-detected from `stderr.isatty()` and skipped on non-TTY
+  output (CI logs, piped output, redirects).
+- `--quiet` flag that suppresses all progress lines. Errors continue to
+  print to stderr regardless of `--quiet` so the user always sees what
+  killed the run.
+- Variant-aware source-set scanning in the `unused_module_deps`
+  analyzer. Build types (`debug`, `release`), product flavors
+  (`preprod`, `prod`), and variant combinations (`preprodDebug`,
+  `prodRelease`) are now mapped to the appropriate source sets via a
+  priority ladder so a `preprodImplementation(project(":x"))` whose
+  usage lives only in `src/preprod/...` is no longer falsely flagged.
+- `UnusedModuleDepFinding.source_sets_checked` — each finding records
+  which source sets the analyzer scanned. The HTML "Unused module
+  dependencies" tab surfaces this as a small subscript so users can
+  spot scoping issues at a glance.
+
+### Changed
+
+- Unknown configurations fall back to main-classpath scanning and emit a
+  one-line stderr warning per configuration name (suppressed after the
+  first occurrence).
+
+### Fixed
+
+- `lintChecks`, `lintPublish`, and `coreLibraryDesugaring`
+  configurations are skipped entirely by the analyzer — they're
+  compile/lint-time inputs that don't show up as `import` statements
+  and were generating noisy false-positives in real projects. Their
+  variant-suffixed forms (`lintChecksRelease`, ...) are skipped too.
+
 ## [0.1.1] — 2026-05-30
 
 ### Changed

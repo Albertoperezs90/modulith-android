@@ -21,7 +21,7 @@ Point it at **any** Gradle Android repo. It parses your `settings.gradle[.kts]`,
 - 🔁 **Cycle detection** — Tarjan-based strongly-connected components; any cyclic coupling between modules is flagged.
 - 🚫 **Layer violations** — edges that cross a forbidden layer pair (e.g. `core → feature` under Clean Architecture), with the offending Gradle dependency listed.
 - 👁️ **Visibility audit** — for the modules you choose, every `public` symbol is classified as `internalize_candidate`, `di_required`, `external_consumer`, or `star_import_uncertain` so you know what's actually load-bearing.
-- 🪦 **Unused module dependencies** — flags `project(":foo")` declarations whose target module's packages the consumer's source never imports.
+- 🪦 **Unused module dependencies** — flags `project(":foo")` declarations whose target module's packages the consumer's source never imports. Variant-aware: build types, product flavors, and variant combinations (`preprodDebugImplementation`, `debugImplementation`, ...) are scanned against the matching source sets, not just `src/main`.
 - 💥 **Impact cascades** — pick a module, see every module that transitively depends on it.
 - 📊 **Rankings** — modules sorted by fan-in, fan-out, instability, and abstractness.
 
@@ -66,6 +66,7 @@ The default run writes `build/dependency-graph/index.html`. Open it in any brows
 | `modulith-android --repo PATH` | analyse a project in a different directory | report in that project's `build/` |
 | `modulith-android --out PATH` | write the report somewhere else | HTML at the supplied path |
 | `modulith-android --config PATH` | use a config file at a non-default location | unchanged |
+| `modulith-android --quiet` | suppress per-phase progress lines on stderr | unchanged |
 
 Exit codes are **0** on success and **1** on configuration / I/O errors. Findings never change the exit code.
 
@@ -224,6 +225,7 @@ Options (default run):
   --repo PATH         repository root (default: cwd)
   --out PATH          output directory (default: <repo>/build/dependency-graph)
   --config PATH       config file (default: <repo>/modulith.toml)
+  --quiet             suppress per-phase progress logging on stderr
   -h, --help          show this help and exit
   --version           show version and exit
 
