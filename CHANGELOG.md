@@ -5,8 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] — initial release
 
 ### Added
 
-- Initial package scaffold: `pyproject.toml`, `src/` layout, MIT license, and CI workflow.
+- `modulith-android` CLI with two subcommands: `init` (interactive wizard)
+  and the default analysis run.
+- `modulith.toml` configuration schema with four sections: `[scan]`,
+  `[layers]`, `[visibility]`, and `[[violations]]`.
+- Interactive five-question wizard with auto-detect for root package, layer
+  names, DAGP report presence, visibility-audit targets, and forbidden
+  layer pairs.
+- Module-graph parser supporting both `settings.gradle` (Groovy) and
+  `settings.gradle.kts` (Kotlin DSL), plus `build.gradle[.kts]` per-module
+  edge extraction.
+- Core graph algorithms: direct/transitive usage counters, Tarjan strongly
+  connected components, layer-rule violation detection, and reverse-BFS
+  cascades.
+- DAGP build-health report ingestion with optional-report behaviour
+  (missing report becomes a `stderr` warning, not a hard error).
+- Visibility audit that enumerates public top-level Kotlin/Java
+  declarations and classifies each as `internalize_candidate`,
+  `keep_public_contract`, `di_required`, `test_only_consumer`, or
+  `star_import_uncertain`.
+- Self-contained HTML report with six tabs (Overview, Rankings,
+  Violations, Cycles, Unused deps, Visibility), dynamic per-layer CSS, and
+  Mermaid-rendered focused subgraphs.
+- JSON export of every metric for downstream tooling.
+- GitHub Actions CI: lint (`ruff`) and tests (`pytest`) on Python 3.10 and
+  3.12.
+
+### Exit codes
+
+- `0` on success; HTML and JSON reports written.
+- `1` on configuration or I/O error (missing `modulith.toml`, malformed
+  TOML, unreadable `settings.gradle[.kts]`).
+
+The tool never exits non-zero based on findings — it reports, it does not
+gate.
