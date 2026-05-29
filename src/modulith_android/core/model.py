@@ -45,12 +45,19 @@ class UnusedModuleDepFinding:
         (``testImplementation``, ``androidTestImplementation``, ...) and
         neither the consumer's main nor test source set imports the
         declared module's packages.
+
+    - ``source_sets_checked`` — the source-set names the analyzer scanned
+      for usages of the declared module's packages. Surfaced in the HTML
+      report so users can see whether the variant they care about was
+      actually scanned (helps debug false positives caused by missing
+      source sets on disk).
     """
 
     consumer: str
     declared: str
     configuration: str
     severity: str
+    source_sets_checked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

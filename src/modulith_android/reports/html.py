@@ -144,6 +144,7 @@ def write_html(
             "declared_layer": layer_of(finding.declared),
             "configuration": finding.configuration,
             "severity": finding.severity,
+            "source_sets_checked": list(finding.source_sets_checked),
         }
         for finding in bundle.unused_module_deps
     ]
@@ -246,6 +247,7 @@ __LAYER_CSS__
     .cycle { background: #fff8c5; padding: 6px 10px; border-radius: 6px; margin-bottom: 4px; font-family: ui-monospace, monospace; font-size: 13px; }
     .filter-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 12px; }
     .filter-row label { color: #656d76; font-size: 12px; }
+    .source-sets { color: #656d76; font-size: 11px; margin-top: 2px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   </style>
 </head>
 <body>
@@ -559,16 +561,20 @@ __LAYER_CSS__
     }
     function renderUnused() {
       const rows = data.unused_module_deps.filter(r => unusedLayer === 'all' || r.consumer_layer === unusedLayer);
-      unusedBody.innerHTML = rows.length ? rows.map(r => `
+      unusedBody.innerHTML = rows.length ? rows.map(r => {
+        const sets = (r.source_sets_checked || []).map(escapeHtml).join(', ');
+        const setsMarkup = sets ? `<div class="source-sets">scanned: ${sets}</div>` : '';
+        return `
         <tr>
           <td><code>${escapeHtml(r.consumer)}</code></td>
           <td><span class="layer ${r.consumer_layer}">${r.consumer_layer}</span></td>
           <td><code>${escapeHtml(r.declared)}</code></td>
           <td><span class="layer ${r.declared_layer}">${r.declared_layer}</span></td>
-          <td><code>${escapeHtml(r.configuration)}</code></td>
+          <td><code>${escapeHtml(r.configuration)}</code>${setsMarkup}</td>
           <td><span class="verdict ${r.severity}">${r.severity.replace(/_/g,' ')}</span></td>
         </tr>
-      `).join('') : `<tr><td colspan="6" class="muted">No unused module dependencies for layer = ${unusedLayer}.</td></tr>`;
+      `;
+      }).join('') : `<tr><td colspan="6" class="muted">No unused module dependencies for layer = ${unusedLayer}.</td></tr>`;
       document.querySelectorAll('#unused-tabs button').forEach(b => {
         b.classList.toggle('active', b.dataset.layer === unusedLayer);
       });
