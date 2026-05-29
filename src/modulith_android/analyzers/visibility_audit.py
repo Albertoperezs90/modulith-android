@@ -30,13 +30,6 @@ from typing import Iterable
 from ..common.paths import module_root
 from ..core.model import VisibilityFinding
 
-# Default example list. Real consumers pass their own via the ``target_modules``
-# argument of ``run()``.
-TARGET_MODULES: tuple[str, ...] = (
-    ":core:logger",
-    ":core:network",
-)
-
 # Source-set markers that flip a reference into "test-only" territory.
 _TEST_SOURCE_MARKERS: tuple[str, ...] = (
     "/src/test/",
@@ -312,8 +305,6 @@ def _refine_kind(modifiers: str, kind_token: str, line: str) -> str:
 # Repo-wide reference index
 # ---------------------------------------------------------------------------
 
-_ROOT_PACKAGE_IMPORT_RE = re.compile(r"^\s*import\s+(com\.example\.[\w.]+?)(?:\.(\*))?\s*$")
-
 
 def _iter_source_files(root: Path) -> Iterable[Path]:
     """Yield every Kotlin/Java source file under ``root`` while skipping
@@ -330,7 +321,9 @@ def _iter_source_files(root: Path) -> Iterable[Path]:
 
 
 def _build_import_index(
-    repo_root: Path, modules_to_skip_imports_from: set[str]
+    repo_root: Path,
+    modules_to_skip_imports_from: set[str],
+    root_package: str,
 ) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]:
     """Scan the repo once and build four indices:
 
@@ -345,7 +338,19 @@ def _build_import_index(
     as consumers — a class importing itself is not external usage. Test-source
     files from the declaring module ARE included as test consumers (used to
     detect test-only declarations).
+
+    The ``root_package`` argument scopes the import scan to symbols declared
+    under that package; imports of unrelated third-party libraries are
+    ignored. Passing an empty string raises ``ValueError``.
     """
+    if not root_package:
+        raise ValueError(
+            "root_package is required in modulith.toml [scan] for the visibility audit"
+        )
+    import_re = re.compile(
+        r"^\s*import\s+(" + re.escape(root_package) + r"\.[\w.]+?)(?:\.(\*))?\s*$"
+    )
+
     direct: dict[str, set[str]] = defaultdict(set)
     star: dict[str, set[str]] = defaultdict(set)
     test_direct: dict[str, set[str]] = defaultdict(set)
@@ -366,7 +371,7 @@ def _build_import_index(
         except OSError:
             continue
         for raw_line in content.splitlines():
-            m = _ROOT_PACKAGE_IMPORT_RE.match(raw_line)
+            m = import_re.match(raw_line)
             if not m:
                 continue
             fqn = m.group(1)
@@ -409,8 +414,9 @@ def _module_for_file(file_path: str, modules: Iterable[str], repo_root: Path) ->
 
 def run(
     repo_root: Path,
-    target_modules: tuple[str, ...] = TARGET_MODULES,
+    target_modules: tuple[str, ...],
     all_modules: Iterable[str] | None = None,
+    root_package: str = "",
 ) -> dict[str, list[VisibilityFinding]]:
     """Audit ``target_modules`` and return per-module findings.
 
@@ -418,11 +424,18 @@ def run(
     module paths in the evidence string. When None, consumer attribution
     falls back to the target-module list and produces less informative
     evidence — pass the full list from ``discover_modules`` in production.
+
+    ``root_package`` is the Java/Kotlin root package that scopes the import
+    scan. An empty string raises ``ValueError`` from ``_build_import_index``.
     """
+    if not target_modules:
+        return {}
     modules_for_attribution = tuple(all_modules) if all_modules else target_modules
     target_set = set(target_modules)
 
-    direct, star, test_direct, test_star = _build_import_index(repo_root, target_set)
+    direct, star, test_direct, test_star = _build_import_index(
+        repo_root, target_set, root_package
+    )
 
     # 1. Enumerate declarations per target module.
     findings_by_module: dict[str, list[VisibilityFinding]] = {}

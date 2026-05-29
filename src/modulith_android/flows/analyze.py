@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..analyzers import dagp_ingest, visibility_audit
 from ..common.paths import discover_modules
+from ..config import ModulithConfig
 from ..core.cascades import used_by_transitive_sets
 from ..core.cycles import find_cycles
 from ..core.metrics import depends_on, used_by_direct
@@ -17,13 +18,21 @@ from ..reports.html import write_html
 from ..reports.json_export import write_json
 
 
-def run(repo_root: Path, out_dir: Path) -> dict[str, Path]:
+def run(repo_root: Path, out_dir: Path, config: ModulithConfig) -> dict[str, Path]:
     modules = discover_modules(repo_root)
     snapshot = parse(repo_root, modules)
     violations = find_violations(snapshot)
     transitive_sets = used_by_transitive_sets(snapshot)
     unused_project_deps = dagp_ingest.load(repo_root)
-    visibility_findings = visibility_audit.run(repo_root, all_modules=modules)
+    if config.visibility.target_modules:
+        visibility_findings = visibility_audit.run(
+            repo_root,
+            target_modules=config.visibility.target_modules,
+            all_modules=modules,
+            root_package=config.scan.root_package,
+        )
+    else:
+        visibility_findings = {}
 
     bundle = MetricBundle(
         used_by_direct=used_by_direct(snapshot),
