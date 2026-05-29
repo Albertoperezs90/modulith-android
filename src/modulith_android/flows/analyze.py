@@ -21,7 +21,8 @@ from ..reports.json_export import write_json
 def run(repo_root: Path, out_dir: Path, config: ModulithConfig) -> dict[str, Path]:
     modules = discover_modules(repo_root)
     snapshot = parse(repo_root, modules)
-    violations = find_violations(snapshot)
+    forbidden_pairs = config.violations_as_frozenset()
+    violations = find_violations(snapshot, forbidden_pairs)
     transitive_sets = used_by_transitive_sets(snapshot)
     unused_project_deps = dagp_ingest.load(repo_root)
     if config.visibility.target_modules:
