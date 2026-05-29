@@ -18,7 +18,13 @@ from pathlib import Path
 from . import __version__
 from .config import load_config
 from .flows import analyze
+from .progress import Progress
 from .wizard import run_wizard
+
+# Total number of phases the default run emits to stderr. Kept here so the
+# ``[N/M]`` counter stays in sync with what ``flows.analyze`` actually does;
+# bump in one place when adding a stage.
+_PHASE_TOTAL = 7
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -67,6 +73,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to modulith.toml (defaults to <repo>/modulith.toml).",
     )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress per-phase progress logging on stderr. Errors still surface.",
+    )
 
     return parser
 
@@ -81,7 +92,9 @@ def _run_default(args: argparse.Namespace) -> int:
     repo_root = args.repo.resolve()
     config_path = (args.config or (repo_root / "modulith.toml")).resolve()
     out_dir = (args.out or (repo_root / "build" / "dependency-graph")).resolve()
+    progress = Progress(total=_PHASE_TOTAL, quiet=args.quiet)
 
+    progress.step("reading modulith.toml")
     try:
         config = load_config(config_path)
     except FileNotFoundError as exc:
@@ -92,13 +105,15 @@ def _run_default(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        paths = analyze.run(repo_root, out_dir, config)
+        paths = analyze.run(repo_root, out_dir, config, progress=progress)
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    progress.finish()
 
     print(f"Wrote {paths['json']}")
     print(f"Wrote {paths['html']}")
