@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modulith-android"
+version = "0.1.0"
+description = "Architectural audit tool for multi-module Gradle Android projects."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Alberto Pérez" },
+]
+dependencies = [
+    "tomli >= 1.1.0; python_version < '3.11'",
+]
+keywords = ["android", "gradle", "architecture", "dependency-graph", "modulith"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Homepage = "https://github.com/Albertoperezs90/modulith-android"
+Repository = "https://github.com/Albertoperezs90/modulith-android"
+Issues = "https://github.com/Albertoperezs90/modulith-android/issues"
+
+[project.scripts]
+modulith-android = "modulith_android.cli:main"
+
+[project.optional-dependencies]
+dev = [
+    "ruff >= 0.4",
+    "pytest >= 8",
+    "build >= 1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
