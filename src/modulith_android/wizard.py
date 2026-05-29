@@ -1,6 +1,6 @@
 """Interactive ``modulith-android init`` wizard.
 
-Five questions in sequence. Each question auto-detects a default from the
+Four questions in sequence. Each question auto-detects a default from the
 repo and asks the user to confirm with Enter or edit. The wizard writes a
 valid ``modulith.toml`` at the repo root. Ctrl-C aborts cleanly without
 writing anything.
@@ -157,31 +157,7 @@ def _parse_layer_csv(raw: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# DAGP report path (Question 3)
-# ---------------------------------------------------------------------------
-
-
-def _ask_dagp_report(repo_root: Path) -> None:
-    report = (
-        repo_root / "build" / "reports" / "dependency-analysis" / "build-health-report.json"
-    )
-    if report.exists():
-        input(
-            "DAGP report found at "
-            "`build/reports/dependency-analysis/build-health-report.json`. "
-            "It will be read automatically. Press Enter to continue."
-        )
-    else:
-        input(
-            "DAGP report not found. Run `./gradlew buildHealth` before "
-            "`modulith-android` to populate unused-dependency data. Press "
-            "Enter to continue (the Unused deps tab will be empty until the "
-            "report exists)."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Visibility target modules (Question 4)
+# Visibility target modules (Question 3)
 # ---------------------------------------------------------------------------
 
 
@@ -249,7 +225,7 @@ def _ask_visibility_targets(
 
 
 # ---------------------------------------------------------------------------
-# Forbidden layer pairs (Question 5)
+# Forbidden layer pairs (Question 4)
 # ---------------------------------------------------------------------------
 
 _CUSTOM_RULE_RE = re.compile(r"^\s*(\w+)\s*->\s*(\w+)\s*$")
@@ -352,7 +328,6 @@ def run_wizard(repo_root: Path, output_path: Path) -> int:
     try:
         root_package = _ask_root_package(repo_root)
         layer_names, all_modules = _ask_layer_names(repo_root)
-        _ask_dagp_report(repo_root)
         visibility_targets = _ask_visibility_targets(layer_names, all_modules)
         violations = _ask_violations(layer_names)
     except (KeyboardInterrupt, EOFError):

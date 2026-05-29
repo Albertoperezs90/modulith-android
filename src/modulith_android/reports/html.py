@@ -1,10 +1,10 @@
 """HTML report with a tabbed top-level layout.
 
 Six tabs sit in a sticky bar at the top: Overview, Rankings, Violations,
-Cycles, Unused deps, Visibility. The Rankings tab keeps the table +
-detail-panel + focused-subgraph experience; everything else is either a
-static table or (in Visibility's case) a filterable list of public
-declarations the audit analyzer thinks could be narrowed.
+Cycles, Unused module dependencies, Visibility. The Rankings tab keeps
+the table + detail-panel + focused-subgraph experience; everything else
+is either a static table or (in Visibility's case) a filterable list of
+public declarations the audit analyzer thinks could be narrowed.
 
 The active tab is persisted via ``location.hash`` so the URL is shareable
 and reloads land on the same tab.
@@ -138,15 +138,14 @@ def write_html(
     ]
     unused_rows = [
         {
-            "source": source,
-            "source_layer": layer_of(source),
-            "target": dep.target_module,
-            "target_layer": layer_of(dep.target_module),
-            "configuration": dep.configuration,
-            "reason": dep.reason,
+            "consumer": finding.consumer,
+            "consumer_layer": layer_of(finding.consumer),
+            "declared": finding.declared,
+            "declared_layer": layer_of(finding.declared),
+            "configuration": finding.configuration,
+            "severity": finding.severity,
         }
-        for source, deps in bundle.unused_project_deps.items()
-        for dep in deps
+        for finding in bundle.unused_module_deps
     ]
     unused_total = len(unused_rows)
     visibility_rows, visibility_counts = _visibility_rows(bundle)
@@ -158,14 +157,14 @@ def write_html(
             "test_edge_count": len(snapshot.test_edges),
             "violation_count": len(bundle.violations),
             "cycle_count": len(bundle.cycles),
-            "unused_project_deps_count": unused_total,
+            "unused_module_deps_count": unused_total,
             "visibility_total": len(visibility_rows),
             "visibility_counts": visibility_counts,
         },
         "metrics": metrics,
         "violations": violation_rows,
         "cycles": bundle.cycles,
-        "unused_project_deps": unused_rows,
+        "unused_module_deps": unused_rows,
         "adjacency": _adjacency(snapshot, bundle),
         "visibility_audit": visibility_rows,
         "visibility_modules": visibility_modules,
@@ -213,6 +212,9 @@ __LAYER_CSS__
     .verdict.di_required           { background: #ffd8a8; color: #7d2f00; }
     .verdict.test_only_consumer    { background: #fff8c5; color: #6c5300; }
     .verdict.star_import_uncertain { background: #ffd8e1; color: #82061e; }
+    .verdict.unused                 { background: #ffd8e1; color: #82061e; }
+    .verdict.unused_api_passthrough { background: #ffd8a8; color: #7d2f00; }
+    .verdict.unused_in_tests        { background: #fff8c5; color: #6c5300; }
     .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 6px 18px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; }
     .legend > div { display: flex; align-items: baseline; gap: 10px; }
     .legend dt { margin: 0; flex: 0 0 auto; }
@@ -253,7 +255,7 @@ __LAYER_CSS__
     <button data-tab="rankings">Rankings</button>
     <button data-tab="violations">Violations</button>
     <button data-tab="cycles">Cycles</button>
-    <button data-tab="unused">Unused deps</button>
+    <button data-tab="unused">Unused module dependencies</button>
     <button data-tab="visibility">Visibility</button>
   </nav>
 
@@ -310,19 +312,24 @@ __LAYER_CSS__
   </section>
 
   <section data-tab="unused">
-    <h2>Unused project dependencies</h2>
-    <p class="muted">Reported by the Dependency Analysis Gradle Plugin. The source module declares the target on the listed configuration but no compile-time reference was found. Read the reason text — the plugin flags resource-only and kapt edges as false positives; hand-check before removing.</p>
+    <h2>Unused module dependencies</h2>
+    <p class="muted">A <code>project(":...")</code> declaration whose target module's packages are never imported from the consumer's source. Purely textual: reflection, generated code, and dynamically resolved symbols may mask a real dependency &mdash; hand-check before removing. Annotation-processor configurations (<code>ksp</code>, <code>kapt</code>, ...) are skipped entirely.</p>
+    <dl class="legend">
+      <div><dt><span class="verdict unused">unused</span></dt><dd>Declared on <code>implementation</code> (or a flavor configuration) but no import of the declared module's packages found in the consumer's main source.</dd></div>
+      <div><dt><span class="verdict unused_api_passthrough">unused api passthrough</span></dt><dd>Declared on <code>api</code> but the consumer's own source never imports it. May still re-expose the dependency to downstream consumers &mdash; review before removing.</dd></div>
+      <div><dt><span class="verdict unused_in_tests">unused in tests</span></dt><dd>Declared on a test configuration (<code>testImplementation</code>, <code>androidTestImplementation</code>, ...) but no test source imports the declared module's packages.</dd></div>
+    </dl>
     <nav id="unused-tabs" class="section-tabs">
       __LAYER_BUTTONS__
     </nav>
     <table id="unused-deps">
       <thead><tr>
-        <th>Source</th>
+        <th>Consumer</th>
         <th>Layer</th>
-        <th>Target</th>
+        <th>Declared</th>
         <th>Layer</th>
         <th>Configuration</th>
-        <th>Reason</th>
+        <th>Severity</th>
       </tr></thead>
       <tbody></tbody>
     </table>
@@ -384,7 +391,7 @@ __LAYER_CSS__
       <div><strong>${s.test_edge_count}</strong><span>test / debug / flavor edges</span></div>
       <div><strong>${s.violation_count}</strong><span>layer violations</span></div>
       <div><strong>${s.cycle_count}</strong><span>cycles</span></div>
-      <div><strong>${s.unused_project_deps_count}</strong><span>unused project deps</span></div>
+      <div><strong>${s.unused_module_deps_count}</strong><span>unused module deps</span></div>
       <div><strong>${s.visibility_total}</strong><span>visibility findings</span></div>
     `;
 
@@ -551,17 +558,17 @@ __LAYER_CSS__
       return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
     function renderUnused() {
-      const rows = data.unused_project_deps.filter(r => unusedLayer === 'all' || r.source_layer === unusedLayer);
+      const rows = data.unused_module_deps.filter(r => unusedLayer === 'all' || r.consumer_layer === unusedLayer);
       unusedBody.innerHTML = rows.length ? rows.map(r => `
         <tr>
-          <td><code>${escapeHtml(r.source)}</code></td>
-          <td><span class="layer ${r.source_layer}">${r.source_layer}</span></td>
-          <td><code>${escapeHtml(r.target)}</code></td>
-          <td><span class="layer ${r.target_layer}">${r.target_layer}</span></td>
+          <td><code>${escapeHtml(r.consumer)}</code></td>
+          <td><span class="layer ${r.consumer_layer}">${r.consumer_layer}</span></td>
+          <td><code>${escapeHtml(r.declared)}</code></td>
+          <td><span class="layer ${r.declared_layer}">${r.declared_layer}</span></td>
           <td><code>${escapeHtml(r.configuration)}</code></td>
-          <td>${escapeHtml(r.reason)}</td>
+          <td><span class="verdict ${r.severity}">${r.severity.replace(/_/g,' ')}</span></td>
         </tr>
-      `).join('') : `<tr><td colspan="6" class="muted">No unused project dependencies for layer = ${unusedLayer}.</td></tr>`;
+      `).join('') : `<tr><td colspan="6" class="muted">No unused module dependencies for layer = ${unusedLayer}.</td></tr>`;
       document.querySelectorAll('#unused-tabs button').forEach(b => {
         b.classList.toggle('active', b.dataset.layer === unusedLayer);
       });

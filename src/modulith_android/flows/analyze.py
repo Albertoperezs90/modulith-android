@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from ..analyzers import dagp_ingest, visibility_audit
+from ..analyzers import unused_module_deps, visibility_audit
 from ..common.paths import discover_modules
 from ..config import ModulithConfig
 from ..core.cascades import used_by_transitive_sets
@@ -24,7 +24,7 @@ def run(repo_root: Path, out_dir: Path, config: ModulithConfig) -> dict[str, Pat
     forbidden_pairs = config.violations_as_frozenset()
     violations = find_violations(snapshot, forbidden_pairs)
     transitive_sets = used_by_transitive_sets(snapshot)
-    unused_project_deps = dagp_ingest.load(repo_root)
+    unused_deps = unused_module_deps.run(repo_root, modules)
     if config.visibility.target_modules:
         visibility_findings = visibility_audit.run(
             repo_root,
@@ -43,7 +43,7 @@ def run(repo_root: Path, out_dir: Path, config: ModulithConfig) -> dict[str, Pat
         violations=violations,
         violations_out=dict(Counter(edge.source for edge in violations)),
         cycles=find_cycles(snapshot),
-        unused_project_deps=unused_project_deps,
+        unused_module_deps=unused_deps,
         visibility_audit=visibility_findings,
     )
 

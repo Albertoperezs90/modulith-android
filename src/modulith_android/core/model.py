@@ -19,20 +19,38 @@ class GraphSnapshot:
 
 
 @dataclass(frozen=True)
-class UnusedDep:
-    """A project dependency the build-health report flagged as unused.
+class UnusedModuleDepFinding:
+    """A ``project(":...")`` dependency that the consumer module declares but
+    does not import.
 
-    ``target_module`` is the Gradle path of the declared but unused project
-    (e.g. ``":core:logger"``). ``configuration`` is the Gradle configuration
-    the dependency was declared on (e.g. ``"implementation"``). ``reason`` is
-    the build-health plugin's human-readable explanation, surfaced verbatim
-    so the reader can spot obvious false positives (resource-only modules,
-    kapt-driven edges, etc.).
+    Fields:
+
+    - ``consumer`` — Gradle path of the module that declares the dependency
+      (e.g. ``":feature:feed"``).
+    - ``declared`` — Gradle path of the declared-but-unused dependency
+      (e.g. ``":core:logger"``).
+    - ``configuration`` — Gradle configuration the dependency was declared
+      on (``"implementation"``, ``"api"``, ``"testImplementation"``,
+      ``"acmeImplementation"``, ...).
+    - ``severity`` — one of:
+
+      * ``"unused"`` — declared on ``implementation`` (or any non-test,
+        non-api flavor configuration) and no source file in the consumer's
+        main source set imports any of the declared module's packages.
+      * ``"unused_api_passthrough"`` — declared on ``api`` and the
+        consumer's own source does not import any of the declared module's
+        packages. The dependency may still be re-exposed to downstream
+        consumers; flagged for review rather than removal.
+      * ``"unused_in_tests"`` — declared on a test configuration
+        (``testImplementation``, ``androidTestImplementation``, ...) and
+        neither the consumer's main nor test source set imports the
+        declared module's packages.
     """
 
-    target_module: str
+    consumer: str
+    declared: str
     configuration: str
-    reason: str
+    severity: str
 
 
 @dataclass(frozen=True)
@@ -77,5 +95,5 @@ class MetricBundle:
     violations: list[Edge]
     violations_out: dict[str, int]
     cycles: list[list[str]]
-    unused_project_deps: dict[str, list[UnusedDep]] = field(default_factory=dict)
+    unused_module_deps: list[UnusedModuleDepFinding] = field(default_factory=list)
     visibility_audit: dict[str, list[VisibilityFinding]] = field(default_factory=dict)

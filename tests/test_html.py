@@ -10,7 +10,7 @@ from modulith_android.core.model import (
     Edge,
     GraphSnapshot,
     MetricBundle,
-    UnusedDep,
+    UnusedModuleDepFinding,
     VisibilityFinding,
 )
 from modulith_android.reports.html import write_html
@@ -36,7 +36,7 @@ def _bundle(
     violations_out: dict[str, int] | None = None,
     cycles: list[list[str]] | None = None,
     used_by_transitive_sets: dict[str, list[str]] | None = None,
-    unused_project_deps: dict[str, list[UnusedDep]] | None = None,
+    unused_module_deps: list[UnusedModuleDepFinding] | None = None,
     visibility_audit: dict[str, list[VisibilityFinding]] | None = None,
 ) -> MetricBundle:
     return MetricBundle(
@@ -47,7 +47,7 @@ def _bundle(
         violations=violations or [],
         violations_out=violations_out or {},
         cycles=cycles or [],
-        unused_project_deps=unused_project_deps or {},
+        unused_module_deps=unused_module_deps or [],
         visibility_audit=visibility_audit or {},
     )
 
@@ -101,7 +101,7 @@ class WriteHtmlTest(unittest.TestCase):
         self.assertIn("startOnLoad: false", html)
         self.assertIn("mermaid.render", html)
 
-    def test_payload_includes_unused_project_deps(self):
+    def test_payload_includes_unused_module_deps(self):
         snapshot = GraphSnapshot(
             modules=[":app", ":core:logger", ":core:utils", ":data:plan"],
             edges=[],
@@ -115,38 +115,56 @@ class WriteHtmlTest(unittest.TestCase):
                 ":data:plan": 0,
             },
             depends_on={":app": 0, ":core:logger": 0, ":core:utils": 0, ":data:plan": 0},
-            unused_project_deps={
-                ":core:logger": [
-                    UnusedDep(
-                        target_module=":core:utils",
-                        configuration="implementation",
-                        reason="No compile-time references in main source set.",
-                    )
-                ],
-                ":data:plan": [
-                    UnusedDep(
-                        target_module=":core:logger",
-                        configuration="api",
-                        reason="Declared but never used.",
-                    )
-                ],
-            },
+            unused_module_deps=[
+                UnusedModuleDepFinding(
+                    consumer=":core:logger",
+                    declared=":core:utils",
+                    configuration="implementation",
+                    severity="unused",
+                ),
+                UnusedModuleDepFinding(
+                    consumer=":data:plan",
+                    declared=":core:logger",
+                    configuration="api",
+                    severity="unused_api_passthrough",
+                ),
+            ],
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = write_html(Path(tmp), snapshot, bundle, _DEFAULT_LAYERS)
             payload = _extract_payload(path.read_text())
-        self.assertIn("unused_project_deps", payload)
-        self.assertEqual(len(payload["unused_project_deps"]), 2)
-        sources = {row["source"] for row in payload["unused_project_deps"]}
-        self.assertEqual(sources, {":core:logger", ":data:plan"})
+        self.assertIn("unused_module_deps", payload)
+        self.assertEqual(len(payload["unused_module_deps"]), 2)
+        consumers = {row["consumer"] for row in payload["unused_module_deps"]}
+        self.assertEqual(consumers, {":core:logger", ":data:plan"})
         logger_row = next(
-            row for row in payload["unused_project_deps"] if row["source"] == ":core:logger"
+            row for row in payload["unused_module_deps"] if row["consumer"] == ":core:logger"
         )
-        self.assertEqual(logger_row["target"], ":core:utils")
-        self.assertEqual(logger_row["source_layer"], "core")
-        self.assertEqual(logger_row["target_layer"], "core")
+        self.assertEqual(logger_row["declared"], ":core:utils")
+        self.assertEqual(logger_row["consumer_layer"], "core")
+        self.assertEqual(logger_row["declared_layer"], "core")
         self.assertEqual(logger_row["configuration"], "implementation")
-        self.assertEqual(payload["summary"]["unused_project_deps_count"], 2)
+        self.assertEqual(logger_row["severity"], "unused")
+        api_row = next(
+            row for row in payload["unused_module_deps"] if row["consumer"] == ":data:plan"
+        )
+        self.assertEqual(api_row["severity"], "unused_api_passthrough")
+        self.assertEqual(payload["summary"]["unused_module_deps_count"], 2)
+
+    def test_unused_tab_label_is_module_dependencies(self):
+        snapshot = GraphSnapshot(modules=[":a"], edges=[])
+        bundle = _bundle(
+            used_by_direct={":a": 0},
+            used_by_transitive={":a": 0},
+            depends_on={":a": 0},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_html(Path(tmp), snapshot, bundle, _DEFAULT_LAYERS)
+            html = path.read_text()
+        self.assertIn(">Unused module dependencies<", html)
+        # Old DAGP-era label must be gone.
+        self.assertNotIn(">Unused deps<", html)
+        self.assertNotIn("Dependency Analysis Gradle Plugin", html)
 
     def test_payload_includes_visibility_audit(self):
         snapshot = GraphSnapshot(modules=[":core:logger"], edges=[])

@@ -22,17 +22,15 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
         for module in snapshot.modules
     }
 
-    unused_project_deps = {
-        module: [
-            {
-                "target": dep.target_module,
-                "configuration": dep.configuration,
-                "reason": dep.reason,
-            }
-            for dep in deps
-        ]
-        for module, deps in bundle.unused_project_deps.items()
-    }
+    unused_module_deps = [
+        {
+            "consumer": finding.consumer,
+            "declared": finding.declared,
+            "configuration": finding.configuration,
+            "severity": finding.severity,
+        }
+        for finding in bundle.unused_module_deps
+    ]
 
     visibility_audit = {
         module: [
@@ -60,7 +58,7 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
         "metrics": metrics,
         "violations": [{"from": e.source, "to": e.target} for e in bundle.violations],
         "cycles": bundle.cycles,
-        "unused_project_deps": unused_project_deps,
+        "unused_module_deps": unused_module_deps,
         "visibility_audit": visibility_audit,
     }
     target.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n")
