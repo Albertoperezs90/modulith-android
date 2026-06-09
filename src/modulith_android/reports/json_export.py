@@ -46,6 +46,7 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
                 "di_markers": list(finding.di_markers),
                 "consumer_modules": list(finding.consumer_modules),
                 "member_of": finding.member_of,
+                "confidence_bucket": finding.confidence_bucket,
                 "holder_chain": [
                     {
                         "holder": edge.holder,

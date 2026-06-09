@@ -40,10 +40,39 @@ def _adjacency(snapshot: GraphSnapshot, bundle: MetricBundle) -> dict[str, dict[
     }
 
 
-def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
+_BUCKET_ORDER: tuple[str, ...] = (
+    "ready_to_flip",
+    "needs_scope_expansion",
+    "needs_review",
+)
+
+
+def _visibility_rows(
+    bundle: MetricBundle,
+) -> tuple[list[dict], dict[str, int], list[dict]]:
+    """Flatten the per-module audit into a list of report rows, return
+    the per-classification totals, and compute the per-module confidence
+    bucket counts (Proposal C12).
+
+    The bucket-summary list has one entry per audited module:
+
+    ``{"module": str, "module_layer": str, "ready_to_flip": int,
+       "needs_scope_expansion": int, "needs_review": int,
+       "candidate_total": int, "other": int}``
+
+    where ``candidate_total`` is the sum of the three bucket counts and
+    ``other`` is the number of rows whose classification is not a flip
+    candidate (kept so the per-module table can show "X candidates of
+    Y total findings"). Modules with zero findings still appear so the
+    report doesn't silently drop empty modules.
+    """
     rows: list[dict] = []
     counts: Counter[str] = Counter()
-    for module, findings in bundle.visibility_audit.items():
+    bucket_summary: list[dict] = []
+    for module in sorted(bundle.visibility_audit.keys()):
+        findings = bundle.visibility_audit[module]
+        bucket_counts: Counter[str] = Counter()
+        other = 0
         for f in findings:
             rows.append(
                 {
@@ -59,6 +88,7 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
                     "di_markers": list(f.di_markers),
                     "consumer_modules": list(f.consumer_modules),
                     "member_of": f.member_of,
+                    "confidence_bucket": f.confidence_bucket,
                     "holder_chain": [
                         {"holder": e.holder, "member": e.member, "module": e.module}
                         for e in f.holder_chain
@@ -66,7 +96,24 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
                 }
             )
             counts[f.classification] += 1
-    return rows, dict(counts)
+            if f.confidence_bucket is not None:
+                bucket_counts[f.confidence_bucket] += 1
+            else:
+                other += 1
+        bucket_summary.append(
+            {
+                "module": module,
+                "module_layer": layer_of(module),
+                "ready_to_flip": bucket_counts.get("ready_to_flip", 0),
+                "needs_scope_expansion": bucket_counts.get(
+                    "needs_scope_expansion", 0
+                ),
+                "needs_review": bucket_counts.get("needs_review", 0),
+                "candidate_total": sum(bucket_counts.values()),
+                "other": other,
+            }
+        )
+    return rows, dict(counts), bucket_summary
 
 
 # Known Android layer names get their canonical colour; any extra layer the
@@ -154,8 +201,14 @@ def write_html(
         for finding in bundle.unused_module_deps
     ]
     unused_total = len(unused_rows)
-    visibility_rows, visibility_counts = _visibility_rows(bundle)
+    visibility_rows, visibility_counts, visibility_bucket_summary = _visibility_rows(
+        bundle
+    )
     visibility_modules = sorted(bundle.visibility_audit.keys())
+    visibility_bucket_totals = {
+        bucket: sum(entry[bucket] for entry in visibility_bucket_summary)
+        for bucket in _BUCKET_ORDER
+    }
     data = {
         "summary": {
             "module_count": len(snapshot.modules),
@@ -166,6 +219,7 @@ def write_html(
             "unused_module_deps_count": unused_total,
             "visibility_total": len(visibility_rows),
             "visibility_counts": visibility_counts,
+            "visibility_bucket_totals": visibility_bucket_totals,
         },
         "metrics": metrics,
         "violations": violation_rows,
@@ -174,6 +228,7 @@ def write_html(
         "adjacency": _adjacency(snapshot, bundle),
         "visibility_audit": visibility_rows,
         "visibility_modules": visibility_modules,
+        "visibility_bucket_summary": visibility_bucket_summary,
     }
     path = out_dir / "module-graph.html"
     rendered = (
@@ -220,6 +275,12 @@ __LAYER_CSS__
     .verdict.star_import_uncertain { background: #ffd8e1; color: #82061e; }
     .verdict.blocked               { background: #ffd8e1; color: #82061e; }
     .verdict.keep_public_sticky    { background: #d0bcff; color: #381e72; }
+    .bucket { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .bucket.ready_to_flip         { background: #c3f0c5; color: #0e4d11; }
+    .bucket.needs_scope_expansion { background: #fff8c5; color: #6c5300; }
+    .bucket.needs_review          { background: #ffd8e1; color: #82061e; }
+    .bucket.none                  { background: #f0f0f0; color: #656d76; }
+    table.bucket-summary td.num { text-align: right; font-variant-numeric: tabular-nums; }
     .holder-chain { margin: 4px 0 0 0; padding: 0 0 0 18px; color: #656d76; font-size: 12px; }
     .holder-chain li { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
     tr.di-member > td:first-child { padding-left: 26px; }
@@ -360,6 +421,21 @@ __LAYER_CSS__
       <div><dt><span class="verdict blocked">blocked</span></dt><dd>No external references, but another public declaration mentions this type on its signature. Flipping <code>internal</code> here alone would break the holder's public ABI; flip the holder first or both together.</dd></div>
       <div><dt><span class="verdict keep_public_sticky">keep public sticky</span></dt><dd>Pinned by an annotation-processor rule (Room <code>@Entity</code> / <code>@Dao</code>, Moshi <code>@JsonClass(generateAdapter = true)</code>, Hilt <code>@HiltAndroidApp</code> / <code>@Module</code>, ...). Flipping <code>internal</code> would break the generated stub. Override via <code>[sticky_public]</code> in <code>modulith.toml</code> if you need to extend the rule pack.</dd></div>
     </dl>
+    <h3>Confidence buckets per module</h3>
+    <p class="muted">Counts only apply to candidate rows (<code>internalize_candidate</code> + <code>blocked</code>). <code>ready_to_flip</code> needs no further work; <code>needs_scope_expansion</code> can flip once same-module holders flip with it; <code>needs_review</code> requires manual judgement.</p>
+    <table id="visibility-bucket-summary" class="bucket-summary">
+      <thead><tr>
+        <th>Module</th>
+        <th>Layer</th>
+        <th>Ready to flip</th>
+        <th>Needs scope expansion</th>
+        <th>Needs review</th>
+        <th>Candidates</th>
+        <th>Other findings</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <h3>Findings</h3>
     <div class="filter-row">
       <label>Module
         <select id="visibility-module-filter"><option value="all">all</option></select>
@@ -376,6 +452,14 @@ __LAYER_CSS__
           <option value="keep_public_contract">keep_public_contract</option>
         </select>
       </label>
+      <label>Confidence bucket
+        <select id="visibility-bucket-filter">
+          <option value="all">all</option>
+          <option value="ready_to_flip">ready_to_flip</option>
+          <option value="needs_scope_expansion">needs_scope_expansion</option>
+          <option value="needs_review">needs_review</option>
+        </select>
+      </label>
       <input type="search" id="visibility-name-filter" placeholder="Filter by symbol or package..." />
       <span class="muted" id="visibility-count"></span>
     </div>
@@ -387,6 +471,7 @@ __LAYER_CSS__
         <th>Kind</th>
         <th>Name</th>
         <th>Verdict</th>
+        <th>Bucket</th>
         <th>Evidence</th>
         <th>DI markers</th>
         <th>Source</th>
@@ -605,22 +690,38 @@ __LAYER_CSS__
     // ---------------------------------------------------------- visibility
     const visibilityModuleFilter = document.getElementById('visibility-module-filter');
     const visibilityClassFilter = document.getElementById('visibility-classification-filter');
+    const visibilityBucketFilter = document.getElementById('visibility-bucket-filter');
     const visibilityNameFilter = document.getElementById('visibility-name-filter');
     const visibilityCount = document.getElementById('visibility-count');
     const visibilityBody = document.querySelector('#visibility tbody');
+    const visibilityBucketSummaryBody = document.querySelector('#visibility-bucket-summary tbody');
     (data.visibility_modules || []).forEach(m => {
       const opt = document.createElement('option');
       opt.value = m;
       opt.textContent = m;
       visibilityModuleFilter.appendChild(opt);
     });
+    const bucketSummary = data.visibility_bucket_summary || [];
+    visibilityBucketSummaryBody.innerHTML = bucketSummary.length ? bucketSummary.map(b => `
+      <tr>
+        <td><code>${escapeHtml(b.module)}</code></td>
+        <td><span class="layer ${b.module_layer}">${b.module_layer}</span></td>
+        <td class="num"><span class="bucket ready_to_flip">${b.ready_to_flip}</span></td>
+        <td class="num"><span class="bucket needs_scope_expansion">${b.needs_scope_expansion}</span></td>
+        <td class="num"><span class="bucket needs_review">${b.needs_review}</span></td>
+        <td class="num"><strong>${b.candidate_total}</strong></td>
+        <td class="num muted">${b.other}</td>
+      </tr>
+    `).join('') : '<tr><td colspan="7" class="muted">No audited modules.</td></tr>';
     function renderVisibility() {
       const moduleFilter = visibilityModuleFilter.value;
       const classFilter = visibilityClassFilter.value;
+      const bucketFilter = visibilityBucketFilter.value;
       const nameFilter = visibilityNameFilter.value.toLowerCase();
       const rows = (data.visibility_audit || []).filter(r => {
         if (moduleFilter !== 'all' && r.module !== moduleFilter) return false;
         if (classFilter !== 'all' && r.classification !== classFilter) return false;
+        if (bucketFilter !== 'all' && r.confidence_bucket !== bucketFilter) return false;
         if (nameFilter && !(`${r.package}.${r.simple_name}`.toLowerCase().includes(nameFilter))) return false;
         return true;
       });
@@ -631,6 +732,10 @@ __LAYER_CSS__
           ? `<ul class="holder-chain">${chain.map(e => `<li>${escapeHtml(e.module)} <code>${escapeHtml(e.member)}</code></li>`).join('')}</ul>`
           : '';
         const rowClass = r.member_of ? 'di-member' : '';
+        const bucket = r.confidence_bucket;
+        const bucketCell = bucket
+          ? `<span class="bucket ${bucket}">${bucket.replace(/_/g,' ')}</span>`
+          : `<span class="bucket none">&mdash;</span>`;
         return `
         <tr class="${rowClass}">
           <td><code>${escapeHtml(r.module)}</code></td>
@@ -639,15 +744,17 @@ __LAYER_CSS__
           <td>${escapeHtml(r.kind)}</td>
           <td><code>${escapeHtml(r.simple_name)}</code></td>
           <td><span class="verdict ${r.classification}">${r.classification.replace(/_/g,' ')}</span></td>
+          <td>${bucketCell}</td>
           <td>${escapeHtml(r.evidence)}${chainMarkup}</td>
           <td>${(r.di_markers || []).map(escapeHtml).join(', ')}</td>
           <td><code>${escapeHtml(r.file_path)}:${r.line}</code></td>
         </tr>
       `;
-      }).join('') : '<tr><td colspan="9" class="muted">No visibility findings match the current filters.</td></tr>';
+      }).join('') : '<tr><td colspan="10" class="muted">No visibility findings match the current filters.</td></tr>';
     }
     visibilityModuleFilter.addEventListener('change', renderVisibility);
     visibilityClassFilter.addEventListener('change', renderVisibility);
+    visibilityBucketFilter.addEventListener('change', renderVisibility);
     visibilityNameFilter.addEventListener('input', renderVisibility);
     renderVisibility();
   </script>

@@ -138,6 +138,26 @@ class VisibilityFinding:
     flat list of findings as before.
     """
 
+    confidence_bucket: str | None = None
+    """Confidence stratification for candidate rows (Proposal C12). One of:
+
+    - ``ready_to_flip`` — no transitive holder edges, no sticky-public
+      pin, no test/debug cross-module consumer. Safe to flip alone.
+    - ``needs_scope_expansion`` — at least one holder edge exists but
+      every edge points at an intra-module declaration. Flipping is
+      safe once the candidate is bundled with its same-module holders.
+    - ``needs_review`` — at least one cross-module holder, a sticky
+      pin nearby, or a test/debug cross-module consumer. Requires
+      manual judgement before flipping.
+
+    The bucket is populated only for findings classified as
+    ``internalize_candidate`` or ``blocked``. Every other classification
+    (``keep_public_*``, ``di_required``, ``test_only_consumer``,
+    ``star_import_uncertain``) leaves this field at its default
+    ``None`` — those rows are not flip candidates and do not carry a
+    bucket.
+    """
+
 
 @dataclass(frozen=True)
 class MetricBundle:

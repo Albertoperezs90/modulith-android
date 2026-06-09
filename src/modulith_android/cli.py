@@ -78,6 +78,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress per-phase progress logging on stderr. Errors still surface.",
     )
+    parser.add_argument(
+        "--bucket",
+        choices=("ready_to_flip", "needs_scope_expansion", "needs_review"),
+        default=None,
+        help=(
+            "Filter the visibility tab to candidate rows in the given "
+            "confidence bucket. Non-candidate rows "
+            "(keep_public_*, di_required, test_only_consumer, "
+            "star_import_uncertain) are dropped while the filter is "
+            "active. Omit the flag to see every finding."
+        ),
+    )
 
     return parser
 
@@ -105,7 +117,13 @@ def _run_default(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        paths = analyze.run(repo_root, out_dir, config, progress=progress)
+        paths = analyze.run(
+            repo_root,
+            out_dir,
+            config,
+            progress=progress,
+            visibility_bucket_filter=args.bucket,
+        )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

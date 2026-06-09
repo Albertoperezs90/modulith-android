@@ -32,6 +32,7 @@ def run(
     config: ModulithConfig,
     *,
     progress: Progress | None = None,
+    visibility_bucket_filter: str | None = None,
 ) -> dict[str, Path]:
     """Run the full analysis pipeline.
 
@@ -39,6 +40,15 @@ def run(
     library callers). The CLI always passes a ``Progress`` so users see
     per-phase feedback. The pipeline assumes the caller has already
     emitted phase 1 (``reading modulith.toml``) before calling ``run``.
+
+    ``visibility_bucket_filter`` (Proposal C12) optionally narrows the
+    visibility audit's per-module findings to candidate rows in the
+    named confidence bucket (``ready_to_flip`` /
+    ``needs_scope_expansion`` / ``needs_review``). Non-candidate rows
+    are dropped from the report while the filter is active. ``None``
+    (the default) leaves the audit output untouched. The bucket
+    summary table is also rebuilt off the filtered findings so it
+    reflects whatever the user is currently looking at.
     """
     # Phase 2 — settings.gradle parsing.
     modules = discover_modules(repo_root)
@@ -111,11 +121,23 @@ def run(
         )
     else:
         visibility_findings = {}
+    if visibility_bucket_filter is not None:
+        visibility_findings = {
+            module: [
+                f
+                for f in findings
+                if f.confidence_bucket == visibility_bucket_filter
+            ]
+            for module, findings in visibility_findings.items()
+        }
     if progress is not None:
         visibility_total = sum(len(v) for v in visibility_findings.values())
+        suffix = f"- {visibility_total} findings"
+        if visibility_bucket_filter is not None:
+            suffix += f" (filtered to bucket={visibility_bucket_filter})"
         progress.step(
             f"scanning visibility ({len(config.visibility.target_modules)} modules)",
-            suffix=f"- {visibility_total} findings",
+            suffix=suffix,
         )
 
     # Phase 6 — unused module deps.
