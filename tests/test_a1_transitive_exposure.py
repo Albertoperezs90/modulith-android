@@ -67,14 +67,16 @@ class TransitiveExposureSnapshotTest(unittest.TestCase):
 
     def test_p11_sibling_forward_dep_blocks_across_modules(self):
         """Pattern 11 — ``:moduleB`` declares ``Bar(val foo: Foo)`` and
-        imports ``:moduleA``'s ``Foo``. The classifier would mark ``Foo``
-        as ``internalize_candidate`` if it counted imports alone (the
-        existing analyser treats imports inside Bar's primary
-        constructor as a regular consumer reference) — A1 confirms it
-        as ``blocked`` with a cross-module holder chain pointing at
-        ``:moduleB Bar.foo``. ``Bar`` itself has no consumer outside its
-        declaring module so it stays an ``internalize_candidate`` (the
-        chain on it is empty)."""
+        imports ``:moduleA``'s ``Foo``. Because both modules are audit
+        targets, the existing import-only classifier already treats
+        ``Foo`` as having zero external consumers (cross-imports between
+        target modules are skipped by ``_build_import_index``); pre-A1
+        it landed in ``internalize_candidate``. A1 confirms the row is
+        actually unsafe to flip by finding ``Bar.foo`` in the signature
+        graph and downgrading it to ``blocked`` with a cross-module
+        holder chain. ``Bar`` itself has no consumer outside its
+        declaring module so it stays ``internalize_candidate`` (empty
+        chain)."""
         actual = _run_fixture("p11_sibling_forward_dep", (":moduleA", ":moduleB"))
         expected = (_FIXTURE_ROOT / "p11_sibling_forward_dep" / "expected_output.txt").read_text()
         self.assertEqual(actual, expected)
