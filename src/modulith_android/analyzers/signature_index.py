@@ -32,14 +32,9 @@ Lexical limits — out of scope for this PR
 -----------------------------------------
 
 The scanner is lexical / regex driven; we deliberately do NOT shell out to
-``kotlinc`` or pull in a Kotlin frontend. Three precision floors that we
+``kotlinc`` or pull in a Kotlin frontend. Two precision floors that we
 accept on purpose:
 
-- **Inferred property-getter return types.** Shapes like
-  ``val foo get() = SomeClass(...)`` (no ``: T``) carry an ABI type the
-  compiler infers from the right-hand side. The scanner does not look at
-  getter bodies, so the inferred type is missed. Tracked as Proposal A5
-  in the follow-up wave.
 - **Generic bounds and where-clauses beyond depth 1.** We tokenise the
   immediate ``<...>`` slice on a signature and treat each comma-separated
   identifier as a type-argument edge. Anything nested beyond depth 1
@@ -51,9 +46,32 @@ accept on purpose:
   side when computing holder edges. If ``typealias FooAlias = Foo`` is
   used as a property type the edge points at ``FooAlias``, not ``Foo``.
 
-These limits are surfaced verbatim in the holder-chain rendering: the
-analyzer reports the chain depth it actually saw. Future PRs (A5 for
-inferred getters, E18 for synthesised ``copy()`` shapes) extend the same
+A5 — Inferred property-getter return types (in scope)
+-----------------------------------------------------
+
+``val foo get() = SomeCtor(...)`` declarations without an explicit
+``: T`` annotation carry an ABI type the compiler infers from the
+right-hand side. Since A5 shipped, the scanner resolves a constrained
+subset of these shapes lexically and adds an edge from the inferred
+type to the holding declaration. Supported RHS shapes:
+
+- ``val|var <name> get() = <PascalCaseIdent>(...)`` — constructor call
+  with a leading ``PascalCase`` identifier. Edge tagged
+  ``inferred=True``.
+- ``val|var <name> get() = <PascalCaseIdent>`` — bare reference to a
+  ``PascalCase`` declaration (e.g. ``object`` singleton). Edge tagged
+  ``inferred=True``.
+
+Explicitly NOT inferred (lexical floor that remains):
+
+- ``val foo: Tracking get() = TrackingImpl(...)`` — explicit return-type
+  annotation is honoured; no inferred edge is added (the property-type
+  edge from the explicit ``: Tracking`` already covers the ABI).
+- ``val foo get() = computeSomething()`` — lowercase RHS function call.
+  Resolving the return type requires a Kotlin frontend, so no edge.
+- ``val foo get() = other.foo`` — member-access RHS. Same reasoning.
+
+Future PRs (E18 for synthesised ``copy()`` shapes) extend the same
 graph without changing the public API of this module.
 """
 
@@ -162,6 +180,13 @@ class HolderEdge:
     module: str
     """Gradle path of the holder's declaring module."""
 
+    inferred: bool = False
+    """``True`` for edges produced by the A5 untyped-getter inference
+    path (``val foo get() = Bar(...)`` — no ``: T`` annotation). All
+    other edge categories (explicit property type, ctor / fun
+    parameter, fun return, supertype, type argument) land with
+    ``inferred=False``."""
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -192,7 +217,7 @@ def build_graph(
             for edge, ref_type in _scan_file(source, module):
                 graph[ref_type].add(edge)
     return {
-        ref: sorted(edges, key=lambda e: (e.module, e.holder, e.member))
+        ref: sorted(edges, key=lambda e: (e.module, e.holder, e.member, e.inferred))
         for ref, edges in graph.items()
     }
 
@@ -298,6 +323,23 @@ def _scan_file(file_path: Path, module: str) -> list[tuple[HolderEdge, str]]:
         # sits on the same line as the declaration.
         header, next_i = _gather_signature(lines, i)
         edges.extend(_edges_from_header(header, holder, kind_token, module))
+        # A5 — inferred untyped-getter members nested inside this public
+        # declaration. For class / interface / object holders, scan the
+        # body for ``val|var <name> get() = <PascalIdent>(...)`` shapes
+        # and emit an inferred edge from the RHS identifier back to
+        # ``<ClassName>.<name>``. Top-level ``val foo get() = ...`` is
+        # handled in ``_edges_from_header`` via the bare-line check
+        # below.
+        if kind_token in ("class", "interface", "object"):
+            edges.extend(_inferred_member_getter_edges(lines, i, holder, module))
+        elif kind_token in ("val", "var"):
+            # Top-level untyped getter: the raw line (and any
+            # continuation up to next_i) still holds the ``get() = …``
+            # body that ``_gather_signature`` chopped at the ``=``.
+            body_lines = lines[i:next_i] if next_i > i else [lines[i]]
+            edges.extend(
+                _inferred_top_level_getter_edges(body_lines, holder, module)
+            )
         i = next_i if next_i > i else i + 1
     return edges
 
@@ -684,3 +726,205 @@ def _header_type_arguments(header: str) -> list[str]:
         return []
     body = header[start + 1 : end]
     return _split_type_expression(body)
+
+
+# ---------------------------------------------------------------------------
+# A5 — Untyped property-getter inference
+# ---------------------------------------------------------------------------
+
+
+# Matches ``val|var <name> get() = <RHS>`` shapes where NO explicit return
+# type is declared. The explicit-annotation case (``val name: T get() =
+# …``) is intentionally excluded — A1 already captures that via the
+# property-type edge, so re-inferring from the RHS would double-emit.
+#
+# ``modifiers`` absorbs any of the standard Kotlin modifier words sitting
+# between the leading whitespace and the ``val``/``var`` keyword
+# (``public``, ``open``, ``override``, …). They never carry a colon, so
+# the negative lookahead for ``:`` keeps the regex anchored on the
+# untyped shape only.
+_UNTYPED_GETTER_RE = re.compile(
+    r"^\s*(?:[a-zA-Z]+\s+)*(?:val|var)\s+"
+    r"(?P<name>[A-Za-z_]\w*)\s*"
+    r"get\s*\(\s*\)\s*=\s*"
+    r"(?P<rhs>.+?)\s*$",
+    re.DOTALL,
+)
+
+# Leading identifier on the RHS. We accept either ``Pkg.Sub.Ctor`` or a
+# bare ``Ctor`` — only the rightmost segment is treated as the inferred
+# simple name. The PascalCase filter happens in
+# ``_inferred_type_from_rhs`` so we can document the constraint in one
+# place.
+_RHS_LEADING_IDENT_RE = re.compile(r"^\s*([A-Za-z_][\w.]*)")
+
+
+def _inferred_type_from_rhs(rhs: str) -> str | None:
+    """Return the inferred ABI simple name from a ``get() = <RHS>`` body,
+    or ``None`` when the RHS shape is outside the A5 lexical floor.
+
+    Supported shapes (return the leading PascalCase identifier):
+
+    - ``Ctor(...)`` — constructor call.
+    - ``Ctor`` — bare ``object`` reference (and ``Ctor.SUB`` member
+      access where the leading segment is PascalCase; the leading
+      segment is what's inferred).
+
+    Out of scope (return ``None``):
+
+    - Lowercase function call (``compute()`` — return type is unknown).
+    - Lowercase bare reference (``foo`` — type is unknown).
+    - Anything that doesn't start with a Kotlin identifier (literals,
+      string templates, parenthesised expressions, …).
+    """
+    match = _RHS_LEADING_IDENT_RE.match(rhs)
+    if not match:
+        return None
+    ident = match.group(1)
+    simple = ident.rsplit(".", 1)[-1]
+    # Kotlin convention: PascalCase first letter for a type/object name,
+    # lowercase for a function/property. We use that convention as the
+    # inference floor — anything else stays uninferred.
+    if not simple[:1].isupper():
+        return None
+    if simple in _BUILTIN_TYPES:
+        return None
+    return simple
+
+
+def _inferred_top_level_getter_edges(
+    body_lines: list[str], holder: str, module: str
+) -> list[tuple[HolderEdge, str]]:
+    """Detect a top-level ``val|var <name> get() = <Ctor>(…)`` shape and
+    emit an inferred edge from the RHS type to ``<name>``.
+
+    Top-level untyped getters use the property's own simple name as the
+    holder — there is no enclosing class to attribute to. The member
+    label mirrors the explicit-type edge shape (``<name>.<name>``) so
+    downstream renderers don't have to special-case top-level.
+    """
+    joined = "\n".join(body_lines)
+    match = _UNTYPED_GETTER_RE.search(joined)
+    if not match:
+        return []
+    prop_name = match.group("name")
+    rhs = match.group("rhs")
+    inferred = _inferred_type_from_rhs(rhs)
+    if inferred is None:
+        return []
+    return [
+        (
+            HolderEdge(
+                holder=holder,
+                member=f"{holder}.{prop_name}",
+                module=module,
+                inferred=True,
+            ),
+            inferred,
+        )
+    ]
+
+
+def _inferred_member_getter_edges(
+    lines: list[str], class_start: int, holder: str, module: str
+) -> list[tuple[HolderEdge, str]]:
+    """Walk the body of a public ``class|interface|object`` declaration
+    and emit inferred edges for every member-level ``val|var <name>
+    get() = <Ctor>(…)`` shape.
+
+    The body starts at the first depth-0 ``{`` after the header and
+    closes at the matching ``}``. Only one body level is walked — nested
+    inner classes are not descended into; their members are out of scope
+    for A5 (and historically the visibility audit doesn't enumerate
+    nested declarations either).
+    """
+    # Locate the brace that opens the class body. ``_gather_signature``
+    # stops *before* the ``{``, so we scan forward from ``class_start``
+    # through the same text again. Cheap because class headers are
+    # short.
+    brace_line = class_start
+    brace_col = -1
+    paren_depth = 0
+    angle_depth = 0
+    while brace_line < len(lines):
+        line = lines[brace_line]
+        for k, ch in enumerate(line):
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif ch == "{" and paren_depth == 0 and angle_depth == 0:
+                brace_col = k
+                break
+        if brace_col != -1:
+            break
+        brace_line += 1
+    if brace_col == -1:
+        return []  # Header with no body (``class Foo`` / ``interface Bar``).
+
+    # Walk from after the opening brace until the matching closing
+    # brace. Track brace depth so member functions / nested initialiser
+    # blocks don't terminate the body prematurely.
+    out: list[tuple[HolderEdge, str]] = []
+    depth = 1
+    j = brace_line
+    col_start = brace_col + 1
+    # First, finish scanning the rest of ``brace_line`` for inferred
+    # getters declared on the same physical line as the opening brace
+    # (rare but legal). Most fixtures put each property on its own line.
+    tail = lines[j][col_start:]
+    # Update brace depth from the tail before iterating subsequent lines.
+    for ch in tail:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return out
+    j += 1
+    while j < len(lines):
+        line = lines[j]
+        # Update brace depth for this line. We collect inferred getters
+        # only at depth exactly 1 (immediate class body, not nested).
+        line_depth_start = depth
+        # We need the depth at the *start* of the line for the getter
+        # match. Compute the line's effect on depth in a second pass
+        # below.
+        if line_depth_start == 1:
+            getter_match = _UNTYPED_GETTER_RE.match(line)
+            if getter_match:
+                prop_name = getter_match.group("name")
+                rhs = getter_match.group("rhs")
+                inferred = _inferred_type_from_rhs(rhs)
+                if inferred is not None:
+                    out.append(
+                        (
+                            HolderEdge(
+                                holder=holder,
+                                member=f"{holder}.{prop_name}",
+                                module=module,
+                                inferred=True,
+                            ),
+                            inferred,
+                        )
+                    )
+        # Update brace depth based on this line's content (skipping
+        # string / comment recognition — we already stripped block
+        # comments file-wide; line comments and string braces can in
+        # principle confuse this counter, but for the well-formed
+        # fixtures we ship they don't, and the worst-case is an
+        # over-counted depth which only suppresses inferred edges
+        # rather than emitting wrong ones).
+        for ch in line:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return out
+        j += 1
+    return out

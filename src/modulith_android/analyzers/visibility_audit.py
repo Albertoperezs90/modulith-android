@@ -527,7 +527,12 @@ def run(
                         f.simple_name,
                     )
                     holder_chain = tuple(
-                        HolderEdge(holder=e.holder, member=e.member, module=e.module)
+                        HolderEdge(
+                            holder=e.holder,
+                            member=e.member,
+                            module=e.module,
+                            inferred=e.inferred,
+                        )
                         for e in chain
                     )
                     classification = "blocked"
