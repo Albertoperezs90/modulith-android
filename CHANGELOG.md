@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-module confidence stratification for visibility candidates
+  (Proposal C12). Every ``internalize_candidate`` and ``blocked`` row
+  now carries a ``confidence_bucket`` field with one of
+  ``ready_to_flip`` (no holder edges, no cross-module consumer),
+  ``needs_scope_expansion`` (holder chain stays inside the declaring
+  module — flippable bundled with same-module holders), or
+  ``needs_review`` (at least one cross-module holder or consumer).
+  Non-candidate rows leave the field at ``None``. The HTML report
+  gains a per-module summary table on the Visibility tab plus a
+  ``Confidence bucket`` ``<select>`` filter so reviewers can narrow
+  the flat findings list interactively. The JSON export exposes the
+  same field for downstream tooling.
+- New ``--bucket`` CLI flag scoping the report to a single bucket
+  (``ready_to_flip`` / ``needs_scope_expansion`` / ``needs_review``).
+  Non-candidate rows are dropped from the report while the filter is
+  active. Omitting the flag leaves report output unchanged.
 - DI module member split (Proposal B8). A public class carrying
   ``@Module`` (Hilt) or ``@KoinModule`` (Koin) is still emitted as one
   row, and each ``@Factory`` / ``@Provides`` / ``@Binds`` / ``@Single``
