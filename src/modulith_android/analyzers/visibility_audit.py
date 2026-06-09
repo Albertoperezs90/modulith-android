@@ -162,6 +162,26 @@ _DECL_RE = re.compile(
 _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)")
 _IMPORT_LINE_RE = re.compile(r"^\s*import\s+([\w.]+)(?:\.(\*))?\s*$")
 
+# ``Object.MEMBER`` / ``Companion.member`` import shape — see the long
+# comment inside ``_build_import_index`` where this regex is consumed for
+# the rationale and false-positive analysis.
+_MEMBER_IMPORT_RE = re.compile(r"^(.+)\.[A-Z][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _strip_member_segment(fqn: str) -> str:
+    """If ``fqn`` matches the ``…Parent.member`` shape (parent identifier
+    starts with an uppercase letter, followed by exactly one extra trailing
+    segment), return the FQN with the trailing member stripped. Otherwise
+    return ``fqn`` unchanged.
+
+    Used by the visibility-audit import scanner to attribute member-form
+    imports of an ``object`` / companion to the parent symbol, which is
+    what the declaration index is keyed on.
+    """
+    if _MEMBER_IMPORT_RE.match(fqn) is None:
+        return fqn
+    return fqn.rsplit(".", 1)[0]
+
 
 def _strip_block_comments(src: str) -> str:
     """Drop /* ... */ comment spans (single & multi-line). Keeps line breaks
@@ -379,6 +399,24 @@ def _build_import_index(
     import_re = re.compile(
         r"^\s*import\s+(" + re.escape(root_package) + r"\.[\w.]+?)(?:\.(\*))?\s*$"
     )
+    # ``Object.MEMBER`` / ``Companion.member`` imports look like
+    # ``import <root>.<pkg>.<Parent>.<member>`` where the second-to-last
+    # segment is the declared symbol (an ``object`` or companion) and the
+    # last segment is one of its members (a const, a function, an enum
+    # entry, etc.). The audit indexes declarations by their simple name, so
+    # the consumer-side scan has to attribute these imports to the parent —
+    # otherwise the member-form import looks like an unrelated FQN with no
+    # matching declaration and the parent is mis-classified as
+    # ``internalize_candidate``. ``_strip_member_segment`` performs the
+    # parent-attribution. The lexical rule is by Kotlin convention: the
+    # parent identifier starts with an uppercase letter (Kotlin classes /
+    # objects are PascalCase); the member identifier is intentionally
+    # unconstrained because functions are lowerCamelCase, constants are
+    # SCREAMING_SNAKE_CASE, and enum entries can be either. The only
+    # false-positive shape is ``import a.b.Outer.Nested`` (nested class) —
+    # we still attribute to the outer symbol, which is a real public
+    # reference to that outer type, so the outer's classification stays
+    # correct.
 
     direct: dict[str, set[str]] = defaultdict(set)
     star: dict[str, set[str]] = defaultdict(set)
@@ -418,6 +456,11 @@ def _build_import_index(
                 else:
                     star[fqn].add(path_str)
             else:
+                # Member-form import (``import …Parent.member``) — attribute
+                # to the parent symbol. Plain ``import …Class`` shapes pass
+                # through unchanged because they only carry one capitalized
+                # trailing segment.
+                fqn = _strip_member_segment(fqn)
                 if is_test:
                     test_direct[fqn].add(path_str)
                 else:
