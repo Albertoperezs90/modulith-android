@@ -1,0 +1,1 @@
+:moduleA Constants keep_public_contract [:moduleB]
