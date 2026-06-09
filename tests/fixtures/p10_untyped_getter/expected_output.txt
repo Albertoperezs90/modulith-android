@@ -1,0 +1,3 @@
+:moduleA Domain keep_public_contract [] | 1 import(s) from 1 module(s): :moduleB
+:moduleA Tracking blocked [:moduleA TrackingImpl] | 0 imports, but held by: :moduleA TrackingImpl
+:moduleA TrackingImpl blocked [:moduleA Domain.tracking (inferred)] | 0 imports, but held by: :moduleA Domain.tracking (inferred); lint: annotate Domain.tracking with an explicit `: T` return type to make the ABI dependency visible
