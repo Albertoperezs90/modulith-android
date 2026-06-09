@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tooling that consumes the JSON output.
 - Per-phase progress line for the signature-index build (suppressed by
   `--quiet`, same as the other phases).
+- Service-locator interface flag. The visibility audit now tags any
+  public interface as `structural_blocker` when every one of its
+  property members is typed by an internalisation candidate AND the
+  interface has at least one cross-module consumer. The interface's
+  evidence column lists the blocked candidates it gates; each gated
+  candidate carries a `gated_by_interfaces` back-pointer to the
+  interface(s) pinning it. A1's holder-chain pass is augmented with
+  synthetic edges for interface-body properties (A1's top-level scan
+  doesn't cover indented members), so candidates that B9 gates land in
+  `blocked` even when no class-level signature held them.
+- `VisibilityFinding.gated_by_interfaces` field for downstream tooling
+  consuming the JSON / HTML exports. Surfaced as a per-row "gated by
+  interface(s): …" note under the evidence in the HTML report.
 
 ## [0.1.2] — 2026-05-30
 
