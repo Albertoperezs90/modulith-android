@@ -218,6 +218,7 @@ __LAYER_CSS__
     .verdict.test_only_consumer    { background: #fff8c5; color: #6c5300; }
     .verdict.star_import_uncertain { background: #ffd8e1; color: #82061e; }
     .verdict.blocked               { background: #ffd8e1; color: #82061e; }
+    .verdict.keep_public_sticky    { background: #d0bcff; color: #381e72; }
     .holder-chain { margin: 4px 0 0 0; padding: 0 0 0 18px; color: #656d76; font-size: 12px; }
     .holder-chain li { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
     .verdict.unused                 { background: #ffd8e1; color: #82061e; }
@@ -354,6 +355,7 @@ __LAYER_CSS__
       <div><dt><span class="verdict test_only_consumer">test only consumer</span></dt><dd>Referenced only from test sources. Consider moving to a <code>testFixtures</code> source set.</dd></div>
       <div><dt><span class="verdict star_import_uncertain">star import uncertain</span></dt><dd>An <code>import …*</code> covers the package elsewhere. Static analysis cannot prove safety — review by hand.</dd></div>
       <div><dt><span class="verdict blocked">blocked</span></dt><dd>No external references, but another public declaration mentions this type on its signature. Flipping <code>internal</code> here alone would break the holder's public ABI; flip the holder first or both together.</dd></div>
+      <div><dt><span class="verdict keep_public_sticky">keep public sticky</span></dt><dd>Pinned by an annotation-processor rule (Room <code>@Entity</code> / <code>@Dao</code>, Moshi <code>@JsonClass(generateAdapter = true)</code>, Hilt <code>@HiltAndroidApp</code> / <code>@Module</code>, ...). Flipping <code>internal</code> would break the generated stub. Override via <code>[sticky_public]</code> in <code>modulith.toml</code> if you need to extend the rule pack.</dd></div>
     </dl>
     <div class="filter-row">
       <label>Module
@@ -367,6 +369,7 @@ __LAYER_CSS__
           <option value="test_only_consumer">test_only_consumer</option>
           <option value="star_import_uncertain">star_import_uncertain</option>
           <option value="di_required">di_required</option>
+          <option value="keep_public_sticky">keep_public_sticky</option>
           <option value="keep_public_contract">keep_public_contract</option>
         </select>
       </label>
@@ -407,7 +410,7 @@ __LAYER_CSS__
     `;
 
     const vc = s.visibility_counts || {};
-    const visOrder = ['internalize_candidate','blocked','test_only_consumer','star_import_uncertain','di_required','keep_public_contract'];
+    const visOrder = ['internalize_candidate','blocked','test_only_consumer','star_import_uncertain','di_required','keep_public_sticky','keep_public_contract'];
     document.getElementById('visibility-summary').innerHTML = visOrder.map(k => `
       <div><strong>${vc[k] || 0}</strong><span>${k.replace(/_/g,' ')}</span></div>
     `).join('');

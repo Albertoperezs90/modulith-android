@@ -5,7 +5,14 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from ..analyzers import signature_index, unused_module_deps, visibility_audit
+from ..analyzers import (
+    signature_index,
+    unused_module_deps,
+    visibility_audit,
+)
+from ..analyzers import (
+    sticky_rules as sticky_rules_module,
+)
 from ..common.paths import discover_modules
 from ..config import ModulithConfig
 from ..core.cascades import used_by_transitive_sets
@@ -81,13 +88,26 @@ def run(
             suffix=f"- {len(signature_graph)} referenced types",
         )
 
-    # Phase 6 — visibility audit (optional).
+    # Phase 6 — visibility audit (optional). Merge the user-defined
+    # sticky-public rules (if any) with the default annotation-processor
+    # rule pack before invoking the audit. Passing ``()`` would disable
+    # sticky rules entirely; we always keep the default pack.
+    user_sticky_rules = tuple(
+        sticky_rules_module.StickyRule(
+            annotation_fqn=entry.annotation,
+            relationship=entry.relationship,  # type: ignore[arg-type]
+            condition=entry.condition,
+        )
+        for entry in config.sticky_public.rules
+    )
+    merged_sticky_rules = sticky_rules_module.merge_rules(user_sticky_rules)
     if config.visibility.target_modules:
         visibility_findings = visibility_audit.run(
             repo_root,
             target_modules=config.visibility.target_modules,
             all_modules=modules,
             root_package=config.scan.root_package,
+            sticky_rules=merged_sticky_rules,
         )
     else:
         visibility_findings = {}

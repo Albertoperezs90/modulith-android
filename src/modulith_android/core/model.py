@@ -104,6 +104,14 @@ class VisibilityFinding:
       public ABI. ``holder_chain`` carries the (truncated) list of
       holders so the row can render the chain inline.
     - ``keep_public_contract`` — has non-test external references.
+    - ``keep_public_sticky`` — an annotation-processor sticky rule
+      (Proposal A4) pins this declaration. Examples: Room ``@Entity`` /
+      ``@Dao``, Moshi ``@JsonClass(generateAdapter = true)``, Hilt
+      ``@HiltAndroidApp`` / ``@Module``. The evidence string lists the
+      rule(s) that fired. Sticky pins override every other
+      classification (including ``blocked``) because the annotation
+      processor's contract is harder evidence than the import graph
+      alone.
     """
 
     module: str
