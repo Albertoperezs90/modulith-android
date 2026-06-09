@@ -125,6 +125,11 @@ class VisibilityAuditTest(unittest.TestCase):
         self.assertIn(":feature:feed", findings[0].consumer_modules)
 
     def test_hilt_module_annotation_classifies_di_required(self):
+        """``@Module`` triggers BOTH the file-level DI marker scan and
+        the A4 sticky-public rule pack. The sticky pin wins (it carries
+        the rule's origin string on its evidence) but the DI marker is
+        still surfaced on ``di_markers`` so reviewers can see why the
+        row was caught."""
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _make_target_module(
@@ -142,8 +147,31 @@ class VisibilityAuditTest(unittest.TestCase):
                 root_package="com.example",
             )
         findings = result[":core:network"]
-        self.assertEqual(findings[0].classification, "di_required")
+        self.assertEqual(findings[0].classification, "keep_public_sticky")
         self.assertIn("@Module", findings[0].di_markers)
+
+    def test_module_classification_falls_back_to_di_when_sticky_disabled(self):
+        """Disabling the sticky-rule pack (``sticky_rules=()``) restores
+        the pre-A4 ``di_required`` classification for ``@Module``."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_target_module(
+                repo,
+                "core/network",
+                "com.example.network",
+                sources={
+                    "D.kt": "@Module\nclass D",
+                },
+            )
+            result = visibility_audit.run(
+                repo,
+                target_modules=(":core:network",),
+                all_modules=[":core:network"],
+                root_package="com.example",
+                sticky_rules=(),
+            )
+        findings = result[":core:network"]
+        self.assertEqual(findings[0].classification, "di_required")
 
     def test_star_import_in_other_module_classifies_uncertain(self):
         with tempfile.TemporaryDirectory() as tmp:
