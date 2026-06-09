@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DI module member split (Proposal B8). A public class carrying
+  ``@Module`` (Hilt) or ``@KoinModule`` (Koin) is still emitted as one
+  row, and each ``@Factory`` / ``@Provides`` / ``@Binds`` / ``@Single``
+  member function inside the class body is now emitted as its own row
+  when its return or parameter type matches a same-module candidate.
+  The member row carries ``member_of=<ClassName>`` so report consumers
+  can group it under its parent class; the rendered ``simple_name``
+  reads ``<ClassName>.<member>()``. Members whose signature does not
+  reference a same-module candidate are deliberately suppressed —
+  emitting them would only add noise. The HTML report renders DI
+  member rows indented under their parent class row.
+- New ``member_of`` field on ``VisibilityFinding`` (default ``None``)
+  surfaced in the JSON export and HTML report. Existing consumers that
+  iterate the flat findings list see one extra ``di_member`` row per
+  flippable DI provider; consumers that care about parent-class
+  grouping can key off ``member_of``.
 - Cross-source-set scanning in the visibility audit. The analyzer now
   walks every Gradle source set discovered on disk under each target
   module's `src/` (e.g. `src/main`, `src/debug`, and flavor source sets

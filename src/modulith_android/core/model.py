@@ -117,6 +117,18 @@ class VisibilityFinding:
     di_markers: tuple[str, ...] = ()
     consumer_modules: tuple[str, ...] = ()
     holder_chain: tuple[HolderEdge, ...] = ()
+    member_of: str | None = None
+    """When set, this finding represents a member of a DI aggregator class
+    (typically a ``@Factory`` / ``@Provides`` / ``@Binds`` / ``@Single``
+    function declared inside a ``@Module``-annotated class). The value is
+    the simple name of the declaring class; the member's own ``simple_name``
+    is rendered as ``<ClassName>.<member>()`` so the report can group it
+    visually under its parent class row.
+
+    Default ``None`` keeps the field invisible to existing report
+    consumers that do not group by parent class — they continue to see a
+    flat list of findings as before.
+    """
 
 
 @dataclass(frozen=True)
