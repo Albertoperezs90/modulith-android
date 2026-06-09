@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Cross-source-set scanning in the visibility audit. The analyzer now
+  walks every Gradle source set discovered on disk under each target
+  module's `src/` (e.g. `src/main`, `src/debug`, and flavor source sets
+  such as `src/acmePreprod`) when enumerating top-level declarations,
+  instead of hard-coding `src/main`. Declarations that only exist in a
+  non-main production source set (debug fixtures, flavor-specific
+  helpers) are now reported as candidates.
+- Consumer-side import scan widened to span every production source set
+  in the repo. References from `src/test`, `src/sharedTest`,
+  `src/androidTest`, and `testFixtures` continue to be bucketed as
+  "test-only" via the existing `_TEST_SOURCE_MARKERS` predicate; every
+  other source set counts as production. A test file in a sibling
+  module's `src/test` that imports a declaration is now picked up as a
+  test-only cross-module consumer rather than being missed entirely.
+
+### Changed
+
+- The declaring module's own source sets are now elided from the
+  consumer index across *all* production source sets, not just
+  `src/main`. Prevents a flavor or debug source set in the declaring
+  module from masquerading as an external consumer.
+
 ## [0.1.2] — 2026-05-30
 
 ### Added
