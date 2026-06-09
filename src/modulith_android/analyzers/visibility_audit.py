@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -97,6 +98,25 @@ _KOIN_DSL_IMPORTS: tuple[str, ...] = (
     "org.koin.dsl.bind",
 )
 _KOIN_DSL_CALLS_RE = re.compile(r"\b(single|factory|scoped|viewModel|worker)\s*[<(]")
+
+# DI aggregator markers attached to a CLASS declaration. When the visibility
+# audit sees a public top-level class carrying one of these, it walks the
+# class body for member factory functions (Proposal B8). The list is the
+# union of Hilt's ``@Module`` and Koin's class-level aggregator markers.
+_DI_AGGREGATOR_CLASS_MARKERS: tuple[str, ...] = (
+    "@Module",
+    "@KoinModule",
+)
+
+# Annotations that mark a member function inside a DI aggregator class as a
+# DI provider (Hilt + Koin). Used by the B8 member-level enumerator.
+_DI_MEMBER_ANNOTATIONS: tuple[str, ...] = (
+    "@Provides",
+    "@Binds",
+    "@Factory",
+    "@Single",
+    "@Scoped",
+)
 
 # ---------------------------------------------------------------------------
 # Declaration extraction
@@ -291,6 +311,304 @@ def _enumerate_declarations(
             )
         )
     return findings, sorted(set(di_markers)), package
+
+
+# Member-function header for a DI provider inside a ``@Module`` class body.
+# We match indented ``fun <name>(...)`` declarations and capture the simple
+# name. Modifier keywords (e.g. ``override``, ``internal``, etc.) are
+# tolerated; ``@Provides`` / ``@Factory`` annotation discovery happens on
+# the preceding lines and is handled by the caller.
+_MEMBER_FUN_RE = re.compile(
+    r"""
+    ^\s*
+    (?:(?:[a-zA-Z]+)\s+)*?     # zero or more modifier keywords
+    fun\b
+    \s+
+    (?:<[^>]*>\s+)?            # optional generic type parameters
+    (?:[A-Za-z_][\w.]*(?:<[^>]*>)?\??\.)?  # optional receiver
+    (?P<name>[A-Za-z_][\w]*)
+    """,
+    re.VERBOSE,
+)
+
+
+@dataclass(frozen=True)
+class _DiMemberRaw:
+    """An un-classified DI member function discovered inside a ``@Module``
+    aggregator class. Used internally by the visibility audit to feed the
+    member-level classifier (Proposal B8).
+    """
+
+    holder_class: str
+    """Simple name of the enclosing ``@Module`` class."""
+    member_name: str
+    """Simple name of the member function (e.g. ``api``)."""
+    line: int
+    """1-based line number of the ``fun`` declaration."""
+    header: str
+    """The captured function signature header — concatenated physical
+    lines from the ``fun`` keyword up to (but not including) the body
+    opener (``{`` or ``=``). Used by the classifier to extract return /
+    parameter types via the signature-index helpers."""
+    annotations: tuple[str, ...]
+    """The DI annotations that introduced the member (e.g. ``("@Factory",)``)."""
+
+
+def _enumerate_di_module_members(
+    file_path: Path, raw_text: str
+) -> list[_DiMemberRaw]:
+    """Scan ``raw_text`` (already block-comment-stripped) for member
+    functions of DI aggregator classes.
+
+    A "DI aggregator class" is any top-level public class declaration
+    whose annotation block contains ``@Module`` (Hilt) or ``@KoinModule``
+    (Koin annotation-driven config). For each such class, the walker
+    enters the body at the matching ``{`` and collects every indented
+    ``fun`` declaration whose immediately preceding annotation block
+    contains at least one of ``_DI_MEMBER_ANNOTATIONS``. The walker
+    deliberately ignores nested classes and non-DI member functions.
+
+    The output is a list of ``_DiMemberRaw`` records — the caller turns
+    each into a ``VisibilityFinding`` with ``member_of=holder_class``.
+    """
+    lines = raw_text.splitlines()
+    members: list[_DiMemberRaw] = []
+    n = len(lines)
+    i = 0
+    pending_annotations: list[str] = []
+
+    def _annotations_on_line(line: str) -> list[str]:
+        """Return every ``@Identifier`` token at the start of ``line``."""
+        s = line.lstrip()
+        out: list[str] = []
+        while s.startswith("@"):
+            j = 1
+            while j < len(s) and (s[j].isalnum() or s[j] in "._"):
+                j += 1
+            anno = s[:j]
+            out.append(anno)
+            if j < len(s) and s[j] == "(":
+                depth = 0
+                while j < len(s):
+                    if s[j] == "(":
+                        depth += 1
+                    elif s[j] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                    j += 1
+            s = s[j:].lstrip()
+        return out
+
+    while i < n:
+        raw_line = lines[i]
+        # Top-level lines live at column 0. Anything indented is body
+        # content we look at separately once we open a class.
+        if raw_line[:1] in (" ", "\t"):
+            pending_annotations = []
+            i += 1
+            continue
+        stripped = raw_line.strip()
+        if not stripped:
+            pending_annotations = []
+            i += 1
+            continue
+        # Accumulate annotations attached to the next top-level declaration.
+        if stripped.startswith("@"):
+            pending_annotations.extend(_annotations_on_line(raw_line))
+            i += 1
+            continue
+        # Annotations on the same line as the class declaration are also
+        # honoured.
+        annos_on_line = _annotations_on_line(raw_line)
+        decl_line = _strip_leading_annotations(raw_line).lstrip()
+        decl_match = _DECL_RE.match(decl_line)
+        if not decl_match or decl_match.group("kind").rstrip() != "class":
+            pending_annotations = []
+            i += 1
+            continue
+        modifiers = decl_match.group("modifiers") or ""
+        if not _is_public(modifiers):
+            pending_annotations = []
+            i += 1
+            continue
+        all_annos = tuple(pending_annotations + annos_on_line)
+        pending_annotations = []
+        if not any(marker in all_annos for marker in _DI_AGGREGATOR_CLASS_MARKERS):
+            i += 1
+            continue
+        class_name = decl_match.group("name")
+        # Walk forward until we find the opening ``{`` of the class body
+        # at depth 0 (paren / angle depth tracked so multi-line headers
+        # don't trick the scan).
+        body_start = _find_class_body_start(lines, i)
+        if body_start is None:
+            i += 1
+            continue
+        body_open_line, body_open_col = body_start
+        body_end_line = _find_matching_brace(lines, body_open_line, body_open_col)
+        # Within the class body, scan for member functions with a DI
+        # member annotation. We accumulate annotation tokens line-by-line
+        # the same way we did at the top level.
+        member_pending: list[str] = []
+        j = body_open_line + 1
+        while j < body_end_line:
+            mline = lines[j]
+            mstripped = mline.strip()
+            if not mstripped:
+                j += 1
+                continue
+            # Nested type declarations close the eligible-member window
+            # — once we enter a nested class body, anything inside isn't
+            # a DI member of the outer class. We detect them lexically
+            # and skip past their matching brace.
+            nested_decl = _DECL_RE.match(mstripped)
+            if nested_decl and nested_decl.group("kind").rstrip() in (
+                "class",
+                "interface",
+                "object",
+            ):
+                # If a nested decl shares a DI member annotation we still
+                # don't emit it; clear pending and skip its body.
+                member_pending = []
+                nested_body = _find_class_body_start(lines, j)
+                if nested_body is None:
+                    j += 1
+                    continue
+                nb_line, nb_col = nested_body
+                nested_end = _find_matching_brace(lines, nb_line, nb_col)
+                j = nested_end + 1
+                continue
+            if mstripped.startswith("@"):
+                member_pending.extend(_annotations_on_line(mline))
+                j += 1
+                continue
+            member_annos_on_line = _annotations_on_line(mline)
+            all_member_annos = tuple(member_pending + member_annos_on_line)
+            member_pending = []
+            fun_line = _strip_leading_annotations(mline)
+            fun_match = _MEMBER_FUN_RE.match(fun_line)
+            if not fun_match:
+                j += 1
+                continue
+            # Strip modifiers up to the ``fun`` keyword for the public check.
+            mod_prefix = fun_line.lstrip().split("fun", 1)[0]
+            if not _is_public(mod_prefix):
+                j += 1
+                continue
+            di_annos = tuple(
+                a for a in all_member_annos if a in _DI_MEMBER_ANNOTATIONS
+            )
+            if not di_annos:
+                j += 1
+                continue
+            member_name = fun_match.group("name")
+            # Gather the multi-line signature header until ``{``, ``=``,
+            # or the end of the function declaration line.
+            header, next_j = _gather_member_signature(lines, j)
+            members.append(
+                _DiMemberRaw(
+                    holder_class=class_name,
+                    member_name=member_name,
+                    line=j + 1,
+                    header=header,
+                    annotations=di_annos,
+                )
+            )
+            j = next_j if next_j > j else j + 1
+        i = body_end_line + 1
+    return members
+
+
+def _find_class_body_start(lines: list[str], start: int) -> tuple[int, int] | None:
+    """Locate the opening ``{`` of a class body, scanning from ``start``
+    until a depth-0 ``{`` is found. Returns ``(line_index, column)`` or
+    ``None`` if the body is missing (defensive — Kotlin classes may be
+    declared without a body, in which case there are no members).
+    """
+    paren_depth = 0
+    angle_depth = 0
+    j = start
+    while j < len(lines):
+        line = lines[j]
+        # On the first line, start scanning after the class keyword to
+        # avoid matching a ``{`` inside the class header itself (rare but
+        # possible inside default-argument expressions on a primary
+        # constructor parameter).
+        scan_from = 0
+        for k in range(scan_from, len(line)):
+            ch = line[k]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif ch == "{" and paren_depth == 0 and angle_depth == 0:
+                return (j, k)
+        j += 1
+    return None
+
+
+def _find_matching_brace(lines: list[str], open_line: int, open_col: int) -> int:
+    """Return the line index of the ``}`` matching the ``{`` at
+    ``(open_line, open_col)``. Falls back to the last line of the file
+    when the brace is unmatched (defensive — keeps the walker bounded).
+    """
+    depth = 0
+    j = open_line
+    start_col = open_col
+    while j < len(lines):
+        line = lines[j]
+        cols = range(start_col, len(line)) if j == open_line else range(len(line))
+        for k in cols:
+            ch = line[k]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return j
+        j += 1
+        start_col = 0
+    return len(lines) - 1
+
+
+def _gather_member_signature(lines: list[str], start: int) -> tuple[str, int]:
+    """Concatenate physical lines starting at ``start`` until the member
+    function's signature shape closes (``{`` body, ``=`` initialiser, or
+    end of statement at depth 0). Returns ``(header, next_line_index)``.
+    """
+    parts: list[str] = []
+    paren_depth = 0
+    angle_depth = 0
+    j = start
+    while j < len(lines):
+        line = lines[j]
+        snippet_end = len(line)
+        for k, ch in enumerate(line):
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif paren_depth == 0 and angle_depth == 0:
+                if ch == "{" or ch == "=":
+                    snippet_end = k
+                    break
+        parts.append(line[:snippet_end])
+        if snippet_end < len(line):
+            return ("\n".join(parts), j + 1)
+        if paren_depth == 0 and angle_depth == 0:
+            return ("\n".join(parts), j + 1)
+        j += 1
+    return ("\n".join(parts), len(lines))
 
 
 def _refine_kind(modifiers: str, kind_token: str, line: str) -> str:
@@ -493,19 +811,41 @@ def run(
     #    Test source sets are deliberately excluded — declarations there are
     #    test infrastructure and never form part of the module's public ABI.
     findings_by_module: dict[str, list[VisibilityFinding]] = {}
+    # Per-module raw DI-member records (Proposal B8). Indexed by module so
+    # the member classifier can cross-reference candidate top-level
+    # declarations once the per-module classification pass has finished.
+    di_members_by_module: dict[str, list[tuple[_DiMemberRaw, str, str, int]]] = {}
     for module in target_modules:
         prod_sets = [
             s for s in discover_source_sets(repo_root, module) if not _is_test_source_set(s.name)
         ]
         if not prod_sets:
             findings_by_module[module] = []
+            di_members_by_module[module] = []
             continue
         module_findings: list[VisibilityFinding] = []
+        module_di_members: list[tuple[_DiMemberRaw, str, str, int]] = []
         for source_set in prod_sets:
             for source in _iter_source_files(source_set.root):
-                decls, _markers, _pkg = _enumerate_declarations(source, module, repo_root)
+                decls, _markers, pkg = _enumerate_declarations(source, module, repo_root)
                 module_findings.extend(decls)
+                if pkg is None:
+                    continue
+                # B8 — also enumerate DI member functions inside any
+                # ``@Module`` / ``@KoinModule`` aggregator class in this file.
+                # We re-read the file (cheap; the OS cache absorbs it) and
+                # carry the package + relative path so the classifier can
+                # build a finding without going back to disk.
+                try:
+                    raw_text = source.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                stripped_text = _strip_block_comments(raw_text)
+                rel_path = str(source.relative_to(repo_root))
+                for member in _enumerate_di_module_members(source, stripped_text):
+                    module_di_members.append((member, pkg, rel_path, 0))
         findings_by_module[module] = module_findings
+        di_members_by_module[module] = module_di_members
 
     # 2. Classify each declaration using the import index.
     classified: dict[str, list[VisibilityFinding]] = {}
@@ -593,7 +933,83 @@ def run(
                 )
             )
         classified[module] = out
+
+    # 3. DI member-level findings (Proposal B8). For each DI module member
+    #    function captured in step 1, classify it independently using the
+    #    same-module candidate set. A member whose return / parameter type
+    #    refers to a top-level candidate in the same module can flip to
+    #    ``internal`` alongside that candidate; otherwise the row is
+    #    suppressed (it would only add noise to the report).
+    _MEMBER_FINDING_KIND = "di_member"
+    for module, member_records in di_members_by_module.items():
+        if not member_records:
+            continue
+        # Build the candidate-type lookup for this module: simple name of
+        # every top-level finding whose classification is itself a
+        # ``internalize_candidate`` or ``blocked`` row. These are the only
+        # types whose visibility the consumer is actively considering
+        # flipping; a member referencing them is a co-flip opportunity.
+        same_module_candidates: dict[str, str] = {}
+        for finding in classified.get(module, []):
+            if finding.classification in ("internalize_candidate", "blocked"):
+                same_module_candidates[finding.simple_name] = finding.classification
+        for member, package, rel_path, _ in member_records:
+            referenced_types = _member_referenced_types(member.header)
+            matched = [t for t in referenced_types if t in same_module_candidates]
+            if not matched:
+                continue
+            display_name = f"{member.holder_class}.{member.member_name}()"
+            evidence = (
+                f"DI member of {member.holder_class}; "
+                f"return/param type(s) {', '.join(sorted(matched))} are candidate(s) "
+                "in this module — flippable alongside the parent type"
+            )
+            classified.setdefault(module, []).append(
+                VisibilityFinding(
+                    module=module,
+                    package=package,
+                    simple_name=display_name,
+                    kind=_MEMBER_FINDING_KIND,
+                    file_path=rel_path,
+                    line=member.line,
+                    classification="internalize_candidate",
+                    evidence=evidence,
+                    di_markers=member.annotations,
+                    consumer_modules=(),
+                    holder_chain=(),
+                    member_of=member.holder_class,
+                )
+            )
     return classified
+
+
+def _member_referenced_types(header: str) -> list[str]:
+    """Return the simple type names referenced by a DI member function's
+    signature header. Reuses the signature-index splitter so the behaviour
+    stays in sync with A1's holder-graph walker.
+    """
+    # Local import to avoid pulling signature_index at module-load time
+    # (it imports back from this module's regex constants).
+    from . import signature_index as _sig
+
+    found: list[str] = []
+    seen: set[str] = set()
+    params_match = _sig._PARAM_LIST_RE.search(header)
+    if params_match:
+        body = params_match.group("body")
+        # Reuse the same parameter splitter — we discard the slot label and
+        # only keep the type name.
+        for _, type_name in _sig._iter_param_types(body, "_member"):
+            if type_name not in seen:
+                seen.add(type_name)
+                found.append(type_name)
+    ret_match = _sig._RETURN_TYPE_RE.search(header)
+    if ret_match:
+        for type_name in _sig._split_type_expression(ret_match.group("type")):
+            if type_name not in seen:
+                seen.add(type_name)
+                found.append(type_name)
+    return found
 
 
 def _attribute_consumers(

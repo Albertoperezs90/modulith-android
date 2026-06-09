@@ -58,6 +58,7 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
                     "evidence": f.evidence,
                     "di_markers": list(f.di_markers),
                     "consumer_modules": list(f.consumer_modules),
+                    "member_of": f.member_of,
                     "holder_chain": [
                         {"holder": e.holder, "member": e.member, "module": e.module}
                         for e in f.holder_chain
@@ -220,6 +221,8 @@ __LAYER_CSS__
     .verdict.blocked               { background: #ffd8e1; color: #82061e; }
     .holder-chain { margin: 4px 0 0 0; padding: 0 0 0 18px; color: #656d76; font-size: 12px; }
     .holder-chain li { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+    tr.di-member > td:first-child { padding-left: 26px; }
+    tr.di-member > td:nth-child(5) code::before { content: "↳ "; color: #656d76; }
     .verdict.unused                 { background: #ffd8e1; color: #82061e; }
     .verdict.unused_api_passthrough { background: #ffd8a8; color: #7d2f00; }
     .verdict.unused_in_tests        { background: #fff8c5; color: #6c5300; }
@@ -624,8 +627,9 @@ __LAYER_CSS__
         const chainMarkup = chain.length
           ? `<ul class="holder-chain">${chain.map(e => `<li>${escapeHtml(e.module)} <code>${escapeHtml(e.member)}</code></li>`).join('')}</ul>`
           : '';
+        const rowClass = r.member_of ? 'di-member' : '';
         return `
-        <tr>
+        <tr class="${rowClass}">
           <td><code>${escapeHtml(r.module)}</code></td>
           <td><span class="layer ${r.module_layer}">${r.module_layer}</span></td>
           <td><code>${escapeHtml(r.package)}</code></td>
