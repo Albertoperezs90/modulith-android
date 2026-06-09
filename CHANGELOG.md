@@ -9,13 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Untyped property-getter inference in the signature scanner
+  (`analyzers/signature_index.py`). A public `val|var <name> get() =
+  <Ctor>(…)` declaration with no explicit `: T` return-type annotation
+  now contributes an inferred edge from the leading PascalCase
+  identifier on the right-hand side back to the holding declaration —
+  both at top level and inside the body of a public
+  `class | interface | object`. The new `HolderEdge.inferred` flag
+  splits these from explicit edges so the visibility audit can render
+  the chain slot as `(inferred)` and append a one-line lint suggesting
+  the explicit annotation. Lowercase-leading-identifier RHS shapes
+  (`compute()`, `other.value`) remain outside the lexical floor and
+  are documented in the module docstring as the precision limit that
+  remains.
 - Transitive type-exposure scanner (`analyzers/signature_index.py`).
   Builds a reverse-edge graph of which still-public declarations hold a
   given type on their public ABI (property, constructor parameter,
   function parameter, function return, supertype, and depth-1 type
-  arguments). Lexical / regex driven — inferred property-getter return
-  types, generic bounds beyond depth 1, and `typealias` chains are
-  documented out-of-scope and tracked as later PRs.
+  arguments). Lexical / regex driven — generic bounds beyond depth 1
+  and `typealias` chains are documented out-of-scope and tracked as
+  later PRs.
 - New `blocked` visibility classification. A declaration with zero
   external imports is now downgraded from `internalize_candidate` to
   `blocked` whenever the graph reports a non-empty holder set; the row

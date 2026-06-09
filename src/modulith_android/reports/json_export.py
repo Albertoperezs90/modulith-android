@@ -50,6 +50,7 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
                         "holder": edge.holder,
                         "member": edge.member,
                         "module": edge.module,
+                        "inferred": edge.inferred,
                     }
                     for edge in finding.holder_chain
                 ],

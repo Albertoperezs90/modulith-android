@@ -527,7 +527,12 @@ def run(
                         f.simple_name,
                     )
                     holder_chain = tuple(
-                        HolderEdge(holder=e.holder, member=e.member, module=e.module)
+                        HolderEdge(
+                            holder=e.holder,
+                            member=e.member,
+                            module=e.module,
+                            inferred=e.inferred,
+                        )
                         for e in chain
                     )
                     classification = "blocked"
@@ -574,15 +579,38 @@ def _format_blocked_evidence(
     The string lists the (truncated) holder chain inline so the report
     rows stay readable. Truncation depth is decided by the caller; we
     add a "(+N more)" tail when ``all_edges`` is longer than ``chain``.
+
+    A5 — When any inbound edge is an inferred-getter edge (no explicit
+    ``: T`` annotation on the holder), append a one-line lint
+    suggesting the explicit annotation. The lint is informational and
+    does not alter the classification; the row stays ``blocked``.
     """
-    rendered = [f"{edge.module} {edge.member}" for edge in chain]
+    rendered = [
+        f"{edge.module} {edge.member}{' (inferred)' if edge.inferred else ''}"
+        for edge in chain
+    ]
     remaining = max(0, len(all_edges) - len(chain))
     suffix = f" (+{remaining} more)" if remaining else ""
-    return (
+    evidence = (
         "0 imports, but held by: "
         + ", ".join(rendered)
         + suffix
     )
+    # Surface the lint for every inferred-edge holder in the chain.
+    # Each holder gets a single suggestion line — duplicates within the
+    # truncated chain (same holder, different members) are de-duped.
+    seen_lint: set[str] = set()
+    for edge in chain:
+        if not edge.inferred:
+            continue
+        if edge.member in seen_lint:
+            continue
+        seen_lint.add(edge.member)
+        evidence += (
+            f"; lint: annotate {edge.member} with an explicit "
+            "`: T` return type to make the ABI dependency visible"
+        )
+    return evidence
 
 
 def _classify(

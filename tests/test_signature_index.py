@@ -174,13 +174,11 @@ class SignatureIndexGraphTest(unittest.TestCase):
         self.assertNotIn("String", graph)
         self.assertNotIn("List", graph)
 
-    def test_inferred_property_getter_return_type_is_out_of_scope(self):
-        """The signature scanner is lexical — it intentionally does NOT
-        look at getter bodies. ``val foo get() = Bar(...)`` carries an
-        inferred ABI type that the compiler will object to if ``Bar``
-        flips to ``internal``, but resolving the inferred type requires
-        a Kotlin frontend. Tracked as Proposal A5 in PR 5; until then
-        the absence of an edge is the lexical floor we accept.
+    def test_inferred_member_getter_constructor_call_emits_inferred_edge(self):
+        """A5 — ``class Holder { val payload get() = Payload(1) }``
+        infers ``Payload`` as the property's ABI type. The edge is
+        tagged ``inferred=True`` so downstream consumers can split it
+        from explicit edges (e.g. for the visibility-audit lint).
         """
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -199,15 +197,130 @@ class SignatureIndexGraphTest(unittest.TestCase):
                 },
             )
             graph = signature_index.build_graph(repo, (":moduleA",))
-        # No edge from Payload back to Holder.payload — Holder.payload
-        # has no explicit type annotation, so the scanner does not
-        # see the dependency. The module docstring marks this as A5.
-        self.assertNotIn(
-            "Holder.payload",
-            [e.member for e in graph.get("Payload", [])],
-            "Inferred-getter return types are an A5 follow-up; the lexical "
-            "scanner must not pretend to resolve them.",
+        edges = graph.get("Payload", [])
+        matches = [
+            e for e in edges if e.holder == "Holder" and e.member == "Holder.payload"
+        ]
+        self.assertTrue(matches, "Expected an inferred edge from Payload → Holder.payload")
+        self.assertTrue(
+            all(e.inferred for e in matches),
+            "Inferred-getter edges must carry inferred=True",
         )
+
+    def test_explicit_typed_getter_does_not_double_emit_inferred_edge(self):
+        """``val foo: Tracking get() = TrackingImpl(...)`` already
+        contributes an explicit property-type edge (``Tracking``). A5
+        must NOT additionally emit an inferred edge from
+        ``TrackingImpl`` — the explicit annotation already pins the
+        ABI, so the inferred path would be redundant noise.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_module(
+                repo,
+                "moduleA",
+                "com.example.a",
+                sources={
+                    "Holder.kt": (
+                        "class Holder {\n"
+                        "    val payload: Tracking get() = TrackingImpl()\n"
+                        "}\n"
+                        "\n"
+                        "interface Tracking\n"
+                        "class TrackingImpl : Tracking\n"
+                    )
+                },
+            )
+            graph = signature_index.build_graph(repo, (":moduleA",))
+        # TrackingImpl appears in the graph only via the supertype slot
+        # on the class itself (Tracking ← TrackingImpl), NOT via
+        # Holder.payload. An inferred edge would be a false positive.
+        impl_edges = graph.get("TrackingImpl", [])
+        self.assertFalse(
+            any(e.member == "Holder.payload" for e in impl_edges),
+            "Explicit-typed getter must not emit an inferred edge",
+        )
+
+    def test_lowercase_rhs_function_call_remains_uninferred(self):
+        """Lexical floor that remains after A5 — when the RHS is a
+        lowercase function call (``val foo get() = compute()``), we
+        cannot resolve the return type without a Kotlin frontend, so no
+        edge is added. The classifier will leave the candidate as
+        ``internalize_candidate`` instead of ``blocked``; that's
+        accepted by design and surfaced in the module docstring.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_module(
+                repo,
+                "moduleA",
+                "com.example.a",
+                sources={
+                    "Holder.kt": (
+                        "class Holder {\n"
+                        "    val payload get() = compute()\n"
+                        "}\n"
+                        "\n"
+                        "class Payload\n"
+                        "fun compute(): Payload = Payload()\n"
+                    )
+                },
+            )
+            graph = signature_index.build_graph(repo, (":moduleA",))
+        self.assertFalse(
+            any(e.member == "Holder.payload" for e in graph.get("Payload", [])),
+            "Lowercase-RHS function calls must stay outside the lexical floor",
+        )
+
+    def test_member_access_rhs_remains_uninferred(self):
+        """Lexical floor — ``val foo get() = other.foo`` cannot be
+        resolved lexically; the leading ``other`` is a lowercase
+        identifier so no inferred edge is added. Documents the
+        lowercase-leading-ident floor distinct from the function-call
+        floor.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_module(
+                repo,
+                "moduleA",
+                "com.example.a",
+                sources={
+                    "Holder.kt": (
+                        "class Holder {\n"
+                        "    val payload get() = other.value\n"
+                        "}\n"
+                        "\n"
+                        "class Payload\n"
+                    )
+                },
+            )
+            graph = signature_index.build_graph(repo, (":moduleA",))
+        self.assertNotIn("Payload", graph)
+
+    def test_top_level_untyped_getter_emits_inferred_edge(self):
+        """A5 also covers top-level ``val foo get() = Bar(...)``. The
+        property's own simple name is the holder, since there is no
+        enclosing class.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_module(
+                repo,
+                "moduleA",
+                "com.example.a",
+                sources={
+                    "Lib.kt": (
+                        "val payload get() = Payload(1)\n"
+                        "\n"
+                        "class Payload(val x: Int)\n"
+                    )
+                },
+            )
+            graph = signature_index.build_graph(repo, (":moduleA",))
+        edges = graph.get("Payload", [])
+        matches = [e for e in edges if e.member == "payload.payload" and e.inferred]
+        self.assertTrue(matches, "Expected a top-level inferred edge for Payload")
 
 
 if __name__ == "__main__":

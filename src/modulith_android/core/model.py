@@ -71,11 +71,20 @@ class HolderEdge:
     sits in (``Holder.payload`` for a property, ``Bar.foo`` for a
     constructor parameter, ``Service`` for a supertype); ``module`` is
     the Gradle path of the holder's declaring module.
+
+    ``inferred`` flags edges produced by the A5 untyped-getter
+    inference path (``val foo get() = Bar(...)`` — no ``: T``
+    annotation). Downstream consumers can split inferred edges from
+    explicit ones (e.g. for confidence stratification in C12, or to
+    emit the "annotate as ``: T``" lint surfaced by the visibility
+    audit). Default ``False`` keeps the field additive — every other
+    edge category continues to land as an explicit edge.
     """
 
     holder: str
     member: str
     module: str
+    inferred: bool = False
 
 
 @dataclass(frozen=True)
