@@ -1,0 +1,2 @@
+:moduleA Dto internalize_candidate []
+:moduleA DtoMother internalize_candidate []

@@ -29,6 +29,7 @@ from typing import Iterable
 
 from ..common.paths import module_root
 from ..core.model import VisibilityFinding
+from ..parsers.gradle_modules import discover_source_sets
 
 # Source-set markers that flip a reference into "test-only" territory.
 _TEST_SOURCE_MARKERS: tuple[str, ...] = (
@@ -38,6 +39,30 @@ _TEST_SOURCE_MARKERS: tuple[str, ...] = (
     "/testFixtures/",
     "/src/testFixtures/",
 )
+
+
+def _is_test_source_set(source_set_name: str) -> bool:
+    """Return True if a Gradle source-set directory name belongs to the
+    "test" bucket. The membership predicate is derived from
+    ``_TEST_SOURCE_MARKERS`` so a single shared list governs every check.
+
+    The markers are stored as ``"/src/<name>/"`` patterns; this helper compares
+    a bare directory name against them so callers that only know the name
+    (e.g. enumerated by ``discover_source_sets``) can still classify.
+    """
+    needle = f"/src/{source_set_name}/"
+    if needle in _TEST_SOURCE_MARKERS:
+        return True
+    # ``testFixtures`` lives both at ``/src/testFixtures/`` (AGP) and at the
+    # top-level ``/testFixtures/`` source-set layout. Accept either form.
+    return source_set_name == "testFixtures"
+
+
+def _is_test_path(path_str: str) -> bool:
+    """Return True if ``path_str`` lives inside any source set the project
+    considers test-only. Used when bucketing import-index entries by path
+    (the import scanner sees raw file paths, not source-set names)."""
+    return any(marker in path_str for marker in _TEST_SOURCE_MARKERS)
 
 _KOTLIN_FILE_EXTS: tuple[str, ...] = (".kt", ".java")
 
@@ -334,10 +359,14 @@ def _build_import_index(
        sets.
     4. ``test_star_imports``: same as (2) but only files in test source sets.
 
-    Files that live inside a target module's own ``src/main`` are NOT included
-    as consumers — a class importing itself is not external usage. Test-source
-    files from the declaring module ARE included as test consumers (used to
-    detect test-only declarations).
+    Files that live inside a target module's own *production* source sets
+    (``src/main``, ``src/debug``, and any non-test flavor source set such as
+    ``src/acmePreprod``) are NOT included as consumers — a class importing
+    itself is not external usage, and a fixture in the same module's debug
+    source set is detected as a cross-source-set holder by the signature
+    scanner, not via the import index. Test-source files from the declaring
+    module ARE included as test consumers (used to detect test-only
+    declarations) regardless of their flavor suffix.
 
     The ``root_package`` argument scopes the import scan to symbols declared
     under that package; imports of unrelated third-party libraries are
@@ -356,16 +385,23 @@ def _build_import_index(
     test_direct: dict[str, set[str]] = defaultdict(set)
     test_star: dict[str, set[str]] = defaultdict(set)
 
-    skip_main_prefixes = {
-        str(module_root(repo_root, m) / "src" / "main") for m in modules_to_skip_imports_from
-    }
+    # Build the per-declaring-module set of production source-set roots that
+    # should be elided from the consumer scan. Widened from the old
+    # main-only behaviour so debug-source / flavor source sets in the
+    # declaring module don't masquerade as external consumers.
+    skip_prefixes: set[str] = set()
+    for m in modules_to_skip_imports_from:
+        for source_set in discover_source_sets(repo_root, m):
+            if _is_test_source_set(source_set.name):
+                continue
+            skip_prefixes.add(str(source_set.root))
 
     for source in _iter_source_files(repo_root):
         path_str = str(source)
-        # Skip the declaring modules' own main sources entirely.
-        if any(path_str.startswith(prefix) for prefix in skip_main_prefixes):
+        # Skip the declaring modules' own production sources entirely.
+        if any(path_str.startswith(prefix) for prefix in skip_prefixes):
             continue
-        is_test = any(marker in path_str for marker in _TEST_SOURCE_MARKERS)
+        is_test = _is_test_path(path_str)
         try:
             content = source.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -437,18 +473,24 @@ def run(
         repo_root, target_set, root_package
     )
 
-    # 1. Enumerate declarations per target module.
+    # 1. Enumerate declarations per target module across every production
+    #    source set the module declares on disk (``src/main`` plus any other
+    #    non-test source set such as ``src/debug`` or a flavor source set).
+    #    Test source sets are deliberately excluded — declarations there are
+    #    test infrastructure and never form part of the module's public ABI.
     findings_by_module: dict[str, list[VisibilityFinding]] = {}
     for module in target_modules:
-        root = module_root(repo_root, module)
-        main = root / "src" / "main"
-        if not main.exists():
+        prod_sets = [
+            s for s in discover_source_sets(repo_root, module) if not _is_test_source_set(s.name)
+        ]
+        if not prod_sets:
             findings_by_module[module] = []
             continue
         module_findings: list[VisibilityFinding] = []
-        for source in _iter_source_files(main):
-            decls, _markers, _pkg = _enumerate_declarations(source, module, repo_root)
-            module_findings.extend(decls)
+        for source_set in prod_sets:
+            for source in _iter_source_files(source_set.root):
+                decls, _markers, _pkg = _enumerate_declarations(source, module, repo_root)
+                module_findings.extend(decls)
         findings_by_module[module] = module_findings
 
     # 2. Classify each declaration using the import index.
