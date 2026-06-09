@@ -39,6 +39,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other source set counts as production. A test file in a sibling
   module's `src/test` that imports a declaration is now picked up as a
   test-only cross-module consumer rather than being missed entirely.
+- Annotation-processor sticky-public rule pack
+  (`analyzers/sticky_rules.py`). Declarations carrying Room `@Entity` /
+  `@Dao`, Moshi `@JsonClass(generateAdapter = true)`, Hilt
+  `@HiltAndroidApp`, or Dagger `@Module` / `@InstallIn` are pinned to a
+  new `keep_public_sticky` classification — flipping them to `internal`
+  would break the generated stubs. The `@Entity` rule also pins every
+  field type declared on the entity. Sticky pins override every other
+  classification (including `blocked`) because the annotation
+  processor's contract is harder evidence than the import graph alone.
+- New `[sticky_public]` block in `modulith.toml`. The `rules` array
+  extends the default rule pack with user-defined entries
+  (`{ annotation, relationship, condition? }`) so projects with custom
+  annotation processors can reuse the pinning machinery without
+  patching the tool.
+- HTML report: legend entry, filter option, and dedicated colour swatch
+  for `keep_public_sticky`. JSON export surfaces the new classification
+  on every affected finding.
 - Transitive type-exposure scanner (`analyzers/signature_index.py`).
   Builds a reverse-edge graph of which still-public declarations hold a
   given type on their public ABI (property, constructor parameter,

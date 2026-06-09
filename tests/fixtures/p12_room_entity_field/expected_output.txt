@@ -1,0 +1,3 @@
+:moduleA Payload keep_public_sticky [:moduleA UserEntity.payload]
+:moduleA UserDao keep_public_sticky []
+:moduleA UserEntity keep_public_sticky []

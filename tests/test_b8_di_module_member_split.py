@@ -146,12 +146,14 @@ class B8DiModuleMemberSplitUnitTest(unittest.TestCase):
         self.assertIn(("Api", None), findings)
         self.assertEqual(findings[("Api", None)].classification, "internalize_candidate")
         self.assertIn(("DataModule", None), findings)
-        # The class carries DI markers AND has a cross-module consumer,
-        # so the classifier keeps it ``di_required`` (the DI-priority
-        # branch fires before the generic keep-public branch). Both
-        # mean "stay public" from the consumer's perspective.
+        # The class carries the ``@Module`` annotation, which the A4
+        # sticky-public rule pack pins as ``keep_public_sticky``. Sticky
+        # wins over both the DI-priority branch and the generic
+        # keep-public branch — flipping a Dagger/Hilt ``@Module`` would
+        # break aggregator code-gen, so the strongest available signal
+        # is surfaced.
         self.assertEqual(
-            findings[("DataModule", None)].classification, "di_required"
+            findings[("DataModule", None)].classification, "keep_public_sticky"
         )
         # The member row carries the parent class name and a marker
         # explaining why the row was emitted.

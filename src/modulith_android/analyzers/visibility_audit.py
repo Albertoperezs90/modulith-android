@@ -36,6 +36,9 @@ from ..common.paths import module_root
 from ..core.model import HolderEdge, VisibilityFinding
 from ..parsers.gradle_modules import discover_source_sets
 
+# Imported lazily inside ``run`` to avoid the circular import:
+# ``sticky_rules`` re-uses regexes defined in this module.
+
 # Source-set markers that flip a reference into "test-only" territory.
 _TEST_SOURCE_MARKERS: tuple[str, ...] = (
     "/src/test/",
@@ -775,6 +778,7 @@ def run(
     target_modules: tuple[str, ...],
     all_modules: Iterable[str] | None = None,
     root_package: str = "",
+    sticky_rules: "tuple | None" = None,
 ) -> dict[str, list[VisibilityFinding]]:
     """Audit ``target_modules`` and return per-module findings.
 
@@ -785,6 +789,12 @@ def run(
 
     ``root_package`` is the Java/Kotlin root package that scopes the import
     scan. An empty string raises ``ValueError`` from ``_build_import_index``.
+
+    ``sticky_rules`` is the annotation-processor rule pack (Proposal A4).
+    Passing ``None`` means "use the default pack"; passing ``()``
+    disables sticky rules entirely (useful for unit tests that want to
+    isolate the import-only classifier). User-defined rules are merged
+    with the default pack by ``flows.analyze`` before invoking ``run``.
     """
     if not target_modules:
         return {}
@@ -944,11 +954,6 @@ def run(
     for module, member_records in di_members_by_module.items():
         if not member_records:
             continue
-        # Build the candidate-type lookup for this module: simple name of
-        # every top-level finding whose classification is itself a
-        # ``internalize_candidate`` or ``blocked`` row. These are the only
-        # types whose visibility the consumer is actively considering
-        # flipping; a member referencing them is a co-flip opportunity.
         same_module_candidates: dict[str, str] = {}
         for finding in classified.get(module, []):
             if finding.classification in ("internalize_candidate", "blocked"):
@@ -980,6 +985,23 @@ def run(
                     member_of=member.holder_class,
                 )
             )
+
+    # 4. Sticky-public rule pack (Proposal A4). Annotation processors
+    #    (Room, Moshi, Hilt, Dagger) generate stubs that reference the
+    #    annotated class and / or its field types by name; flipping those
+    #    types to ``internal`` makes the generated code fail to compile.
+    #    The pack runs LAST so it overrides any prior classification —
+    #    sticky evidence is the strongest signal we emit, stronger than
+    #    ``blocked``, ``di_required``, or ``internalize_candidate``.
+    from . import sticky_rules as _sticky_rules
+
+    rules_to_apply = (
+        _sticky_rules.DEFAULT_RULES if sticky_rules is None else tuple(sticky_rules)
+    )
+    if rules_to_apply:
+        matches = _sticky_rules.apply_rules(repo_root, classified, rules_to_apply)
+        if matches:
+            classified = _apply_sticky_matches(classified, matches)
     return classified
 
 
@@ -988,8 +1010,6 @@ def _member_referenced_types(header: str) -> list[str]:
     signature header. Reuses the signature-index splitter so the behaviour
     stays in sync with A1's holder-graph walker.
     """
-    # Local import to avoid pulling signature_index at module-load time
-    # (it imports back from this module's regex constants).
     from . import signature_index as _sig
 
     found: list[str] = []
@@ -997,8 +1017,6 @@ def _member_referenced_types(header: str) -> list[str]:
     params_match = _sig._PARAM_LIST_RE.search(header)
     if params_match:
         body = params_match.group("body")
-        # Reuse the same parameter splitter — we discard the slot label and
-        # only keep the type name.
         for _, type_name in _sig._iter_param_types(body, "_member"):
             if type_name not in seen:
                 seen.add(type_name)
@@ -1010,6 +1028,51 @@ def _member_referenced_types(header: str) -> list[str]:
                 seen.add(type_name)
                 found.append(type_name)
     return found
+
+
+def _apply_sticky_matches(
+    classified: dict[str, list[VisibilityFinding]],
+    matches: "dict[str, list]",
+) -> dict[str, list[VisibilityFinding]]:
+    """Rewrite ``classified`` so every declaration that has at least one
+    sticky-rule match is re-classified as ``keep_public_sticky``. The
+    evidence string lists the rule origins in the order they fired,
+    deduplicated."""
+    out: dict[str, list[VisibilityFinding]] = {}
+    for module, findings in classified.items():
+        new_findings: list[VisibilityFinding] = []
+        for f in findings:
+            key = f"{f.module}#{f.package}.{f.simple_name}"
+            decl_matches = matches.get(key, [])
+            if not decl_matches:
+                new_findings.append(f)
+                continue
+            seen_origins: set[str] = set()
+            ordered_origins: list[str] = []
+            for m in decl_matches:
+                if m.origin in seen_origins:
+                    continue
+                seen_origins.add(m.origin)
+                ordered_origins.append(m.origin)
+            evidence = "sticky-public rule: " + ", ".join(ordered_origins)
+            new_findings.append(
+                VisibilityFinding(
+                    module=f.module,
+                    package=f.package,
+                    simple_name=f.simple_name,
+                    kind=f.kind,
+                    file_path=f.file_path,
+                    line=f.line,
+                    classification="keep_public_sticky",
+                    evidence=evidence,
+                    di_markers=f.di_markers,
+                    consumer_modules=f.consumer_modules,
+                    holder_chain=f.holder_chain,
+                    member_of=f.member_of,
+                )
+            )
+        out[module] = new_findings
+    return out
 
 
 def _attribute_consumers(

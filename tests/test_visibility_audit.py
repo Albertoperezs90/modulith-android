@@ -124,13 +124,13 @@ class VisibilityAuditTest(unittest.TestCase):
         self.assertEqual(findings[0].classification, "test_only_consumer")
         self.assertIn(":feature:feed", findings[0].consumer_modules)
 
-    def test_hilt_module_annotation_with_cross_module_consumer_classifies_di_required(self):
-        """A Hilt ``@Module``-annotated class with at least one cross-module
-        consumer stays ``di_required``. The B7 cross-check (Proposal) only
-        downgrades DI rows whose symbol is unreferenced outside the
-        declaring module; here ``:feature:feed`` imports ``D`` so the row
-        keeps its ``di_required`` verdict.
-        """
+    def test_hilt_module_annotation_with_cross_module_consumer_classifies_keep_public_sticky(self):
+        """``@Module`` triggers BOTH the file-level DI marker scan, the
+        B7 cross-check, and the A4 sticky-public rule pack. With sticky
+        rules enabled (the default) the sticky pin wins regardless of
+        whether B7 would have downgraded — the row classifies as
+        ``keep_public_sticky`` and the DI marker stays on
+        ``di_markers`` so reviewers can see why it was caught."""
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _make_target_module(
@@ -161,8 +161,47 @@ class VisibilityAuditTest(unittest.TestCase):
                 root_package="com.example",
             )
         findings = result[":core:network"]
-        self.assertEqual(findings[0].classification, "di_required")
+        self.assertEqual(findings[0].classification, "keep_public_sticky")
         self.assertIn("@Module", findings[0].di_markers)
+
+    def test_module_classification_falls_back_to_di_when_sticky_disabled(self):
+        """Disabling the sticky-rule pack (``sticky_rules=()``) restores
+        the pre-A4 ``di_required`` classification for ``@Module``. The
+        cross-module consumer keeps B7's DI cross-check from
+        downgrading to ``internalize_candidate`` — what's left is the
+        original ``di_required`` verdict."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_target_module(
+                repo,
+                "core/network",
+                "com.example.network",
+                sources={
+                    "D.kt": "@Module\nclass D",
+                },
+            )
+            _write(
+                repo
+                / "feature"
+                / "feed"
+                / "src"
+                / "main"
+                / "java"
+                / "com"
+                / "example"
+                / "feed"
+                / "Use.kt",
+                "package com.example.feed\n\nimport com.example.network.D\n\nclass Use(val d: D)\n",
+            )
+            result = visibility_audit.run(
+                repo,
+                target_modules=(":core:network",),
+                all_modules=[":core:network", ":feature:feed"],
+                root_package="com.example",
+                sticky_rules=(),
+            )
+        findings = result[":core:network"]
+        self.assertEqual(findings[0].classification, "di_required")
 
     def test_star_import_in_other_module_classifies_uncertain(self):
         with tempfile.TemporaryDirectory() as tmp:

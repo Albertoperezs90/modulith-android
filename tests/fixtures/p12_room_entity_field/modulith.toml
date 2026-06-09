@@ -1,0 +1,8 @@
+[scan]
+root_package = "com.example"
+
+[layers]
+names = ["moduleA"]
+
+[visibility]
+target_modules = [":moduleA"]
