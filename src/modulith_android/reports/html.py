@@ -62,6 +62,7 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
                         {"holder": e.holder, "member": e.member, "module": e.module}
                         for e in f.holder_chain
                     ],
+                    "gated_by_interfaces": list(f.gated_by_interfaces),
                 }
             )
             counts[f.classification] += 1
@@ -218,8 +219,11 @@ __LAYER_CSS__
     .verdict.test_only_consumer    { background: #fff8c5; color: #6c5300; }
     .verdict.star_import_uncertain { background: #ffd8e1; color: #82061e; }
     .verdict.blocked               { background: #ffd8e1; color: #82061e; }
+    .verdict.structural_blocker    { background: #d0bcff; color: #381e72; }
     .holder-chain { margin: 4px 0 0 0; padding: 0 0 0 18px; color: #656d76; font-size: 12px; }
     .holder-chain li { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+    .gated-by { margin: 4px 0 0 0; color: #656d76; font-size: 12px; }
+    .gated-by code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
     .verdict.unused                 { background: #ffd8e1; color: #82061e; }
     .verdict.unused_api_passthrough { background: #ffd8a8; color: #7d2f00; }
     .verdict.unused_in_tests        { background: #fff8c5; color: #6c5300; }
@@ -354,6 +358,7 @@ __LAYER_CSS__
       <div><dt><span class="verdict test_only_consumer">test only consumer</span></dt><dd>Referenced only from test sources. Consider moving to a <code>testFixtures</code> source set.</dd></div>
       <div><dt><span class="verdict star_import_uncertain">star import uncertain</span></dt><dd>An <code>import …*</code> covers the package elsewhere. Static analysis cannot prove safety — review by hand.</dd></div>
       <div><dt><span class="verdict blocked">blocked</span></dt><dd>No external references, but another public declaration mentions this type on its signature. Flipping <code>internal</code> here alone would break the holder's public ABI; flip the holder first or both together.</dd></div>
+      <div><dt><span class="verdict structural_blocker">structural blocker</span></dt><dd>A public interface whose property members are all internalisation candidates — a service-locator shape. Every candidate it gates is entangled with one structural decision; the evidence column lists the blocked candidates, and each gated candidate back-points to this interface. Tool surfaces the entanglement; it does not propose the refactor.</dd></div>
     </dl>
     <div class="filter-row">
       <label>Module
@@ -364,6 +369,7 @@ __LAYER_CSS__
           <option value="all">all</option>
           <option value="internalize_candidate">internalize_candidate</option>
           <option value="blocked">blocked</option>
+          <option value="structural_blocker">structural_blocker</option>
           <option value="test_only_consumer">test_only_consumer</option>
           <option value="star_import_uncertain">star_import_uncertain</option>
           <option value="di_required">di_required</option>
@@ -407,7 +413,7 @@ __LAYER_CSS__
     `;
 
     const vc = s.visibility_counts || {};
-    const visOrder = ['internalize_candidate','blocked','test_only_consumer','star_import_uncertain','di_required','keep_public_contract'];
+    const visOrder = ['internalize_candidate','blocked','structural_blocker','test_only_consumer','star_import_uncertain','di_required','keep_public_contract'];
     document.getElementById('visibility-summary').innerHTML = visOrder.map(k => `
       <div><strong>${vc[k] || 0}</strong><span>${k.replace(/_/g,' ')}</span></div>
     `).join('');
@@ -624,6 +630,10 @@ __LAYER_CSS__
         const chainMarkup = chain.length
           ? `<ul class="holder-chain">${chain.map(e => `<li>${escapeHtml(e.module)} <code>${escapeHtml(e.member)}</code></li>`).join('')}</ul>`
           : '';
+        const gatedBy = r.gated_by_interfaces || [];
+        const gatedByMarkup = gatedBy.length
+          ? `<div class="gated-by">gated by interface(s): ${gatedBy.map(n => `<code>${escapeHtml(n)}</code>`).join(', ')}</div>`
+          : '';
         return `
         <tr>
           <td><code>${escapeHtml(r.module)}</code></td>
@@ -632,7 +642,7 @@ __LAYER_CSS__
           <td>${escapeHtml(r.kind)}</td>
           <td><code>${escapeHtml(r.simple_name)}</code></td>
           <td><span class="verdict ${r.classification}">${r.classification.replace(/_/g,' ')}</span></td>
-          <td>${escapeHtml(r.evidence)}${chainMarkup}</td>
+          <td>${escapeHtml(r.evidence)}${chainMarkup}${gatedByMarkup}</td>
           <td>${(r.di_markers || []).map(escapeHtml).join(', ')}</td>
           <td><code>${escapeHtml(r.file_path)}:${r.line}</code></td>
         </tr>

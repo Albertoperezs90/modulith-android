@@ -53,6 +53,7 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
                     }
                     for edge in finding.holder_chain
                 ],
+                "gated_by_interfaces": list(finding.gated_by_interfaces),
             }
             for finding in findings
         ]
