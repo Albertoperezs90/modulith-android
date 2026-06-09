@@ -1,0 +1,2 @@
+:moduleA Service blocked [:moduleA ServiceImpl]
+:moduleA ServiceImpl internalize_candidate []
