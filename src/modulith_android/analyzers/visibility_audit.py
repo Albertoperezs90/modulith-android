@@ -474,21 +474,65 @@ def run(
                 p for p in test_star_consumers if not p.startswith(declaring_module_prefix)
             }
 
-            consumer_modules = _attribute_consumers(
+            consumer_modules_raw = _attribute_consumers(
                 direct_consumers, modules_for_attribution, repo_root
             )
-            test_consumer_modules = _attribute_consumers(
+            test_consumer_modules_raw = _attribute_consumers(
                 test_direct_external, modules_for_attribution, repo_root
+            )
+
+            # B6 — exclude the declaring module's own Gradle path from the
+            # effective consumer set before classifying. The repo-wide
+            # import scan already skips the declaring module's ``src/main``
+            # tree, but non-main variant source sets (debug, release, brand
+            # flavors, etc.) can still attribute back to the declaring
+            # module via ``_module_for_file``. A symbol whose only
+            # remaining callers live in its own module is not a public
+            # contract — it is an internalize candidate. We preserve the
+            # original intra-module attribution on ``intra_module_consumers``
+            # so reviewers can see the historical reason the audit ever
+            # considered "keep public".
+            intra_module_consumers: set[str] = set()
+            consumer_modules = set(consumer_modules_raw)
+            test_consumer_modules = set(test_consumer_modules_raw)
+            if module in consumer_modules:
+                consumer_modules.discard(module)
+                intra_module_consumers.add(module)
+            if module in test_consumer_modules:
+                test_consumer_modules.discard(module)
+                intra_module_consumers.add(module)
+
+            # Effective counts mirror the filtered sets. ``direct_count``
+            # and ``test_direct_count`` previously equalled the size of the
+            # raw file-path sets; if every attributed file rolled up to
+            # the declaring module, the counts must drop to zero so the
+            # classifier picks ``internalize_candidate`` instead of
+            # ``keep_public_contract``. We can detect that by comparing
+            # the post-filter consumer-module set sizes against the pre-
+            # filter ones — when filtering emptied the set entirely, we
+            # zero the corresponding count.
+            effective_direct_count = (
+                0 if (consumer_modules_raw and not consumer_modules) else len(direct_consumers)
+            )
+            effective_test_direct_count = (
+                0
+                if (test_consumer_modules_raw and not test_consumer_modules)
+                else len(test_direct_external)
             )
 
             classification, evidence = _classify(
                 di_markers=f.di_markers,
-                direct_count=len(direct_consumers),
-                test_direct_count=len(test_direct_external),
+                direct_count=effective_direct_count,
+                test_direct_count=effective_test_direct_count,
                 star_count=len(star_consumers) + len(test_star_external),
                 consumer_modules=consumer_modules,
                 test_consumer_modules=test_consumer_modules,
             )
+            if intra_module_consumers:
+                evidence = (
+                    f"{evidence}; intra-module consumer attribution dropped from "
+                    f"effective set: {', '.join(sorted(intra_module_consumers))}"
+                )
             out.append(
                 VisibilityFinding(
                     module=f.module,
@@ -501,6 +545,7 @@ def run(
                     evidence=evidence,
                     di_markers=f.di_markers,
                     consumer_modules=tuple(sorted(consumer_modules | test_consumer_modules)),
+                    intra_module_consumers=tuple(sorted(intra_module_consumers)),
                 )
             )
         classified[module] = out

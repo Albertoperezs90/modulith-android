@@ -1,0 +1,10 @@
+# Expected visibility-audit output for fixture p9_intra_module_consumer.
+#
+# Format: one line per declaration, sorted by (module, package, simple_name).
+#
+#   <module>  <package>.<simple_name>  <kind>  <classification>  consumers=<list>  intra_module_consumers=<list>
+
+:moduleA  com.example.p9.a.Domain  data_class  internalize_candidate  consumers=[]  intra_module_consumers=[]
+:moduleA  com.example.p9.a.Dto  data_class  internalize_candidate  consumers=[]  intra_module_consumers=[]
+:moduleA  com.example.p9.a.Repo  class  internalize_candidate  consumers=[]  intra_module_consumers=[]
+:moduleA  com.example.p9.a.toDomain  fun  internalize_candidate  consumers=[]  intra_module_consumers=[]

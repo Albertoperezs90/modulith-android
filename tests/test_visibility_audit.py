@@ -270,6 +270,92 @@ class VisibilityAuditTest(unittest.TestCase):
         self.assertEqual(by_name["Bar"], "object")
         self.assertEqual(by_name["Cb"], "fun_interface")
 
+    def test_p9_fixture_snapshot_matches_expected_output(self):
+        """Pattern 9 fixture: a single module whose only caller of a top-level
+        extension function lives in the declaring module itself. Snapshot
+        regression for B6 — every declaration must classify as
+        ``internalize_candidate``."""
+        fixture = Path(__file__).parent / "fixtures" / "p9_intra_module_consumer"
+        expected_path = fixture / "expected_output.txt"
+        expected_lines = [
+            line.rstrip()
+            for line in expected_path.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+
+        result = visibility_audit.run(
+            fixture,
+            target_modules=(":moduleA",),
+            all_modules=[":moduleA"],
+            root_package="com.example.p9",
+        )
+        actual_lines: list[str] = []
+        for module in sorted(result):
+            for f in sorted(result[module], key=lambda x: (x.package, x.simple_name)):
+                actual_lines.append(
+                    f"{module}  {f.package}.{f.simple_name}  {f.kind}  "
+                    f"{f.classification}  consumers={list(f.consumer_modules)}  "
+                    f"intra_module_consumers={list(f.intra_module_consumers)}"
+                )
+        self.assertEqual(actual_lines, expected_lines)
+        by_name = {f.simple_name: f for f in result[":moduleA"]}
+        self.assertEqual(by_name["toDomain"].classification, "internalize_candidate")
+
+    def test_intra_module_consumer_in_non_main_source_set_is_stripped(self):
+        """Defense-in-depth check for B6: when the only consumer module
+        rolls up to the declaring module itself (via a non-main source
+        set inside the same module), the declaring module is excluded
+        from the effective consumer set and the symbol reclassifies to
+        ``internalize_candidate``. The original intra-module attribution
+        is preserved on ``intra_module_consumers`` for transparency."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_target_module(
+                repo,
+                "moduleA",
+                "com.example.b6.a",
+                sources={"Mapper.kt": "fun toDomain(): Int = 0"},
+            )
+            # Same module, non-main source set (e.g. a flavor or variant
+            # source set). The repo-wide import scan does NOT skip this
+            # path because the skip prefix only covers ``src/main``, so
+            # the file IS scanned and the import attributes back to the
+            # declaring module via ``_module_for_file``.
+            _write(
+                repo
+                / "moduleA"
+                / "src"
+                / "debug"
+                / "kotlin"
+                / "com"
+                / "example"
+                / "b6"
+                / "a"
+                / "consumer"
+                / "Caller.kt",
+                (
+                    "package com.example.b6.a.consumer\n\n"
+                    "import com.example.b6.a.toDomain\n\n"
+                    "fun call() = toDomain()\n"
+                ),
+            )
+            result = visibility_audit.run(
+                repo,
+                target_modules=(":moduleA",),
+                all_modules=[":moduleA"],
+                root_package="com.example.b6",
+            )
+        findings = result[":moduleA"]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].simple_name, "toDomain")
+        self.assertEqual(findings[0].classification, "internalize_candidate")
+        self.assertEqual(findings[0].consumer_modules, ())
+        self.assertEqual(findings[0].intra_module_consumers, (":moduleA",))
+        self.assertIn(
+            "intra-module consumer attribution dropped",
+            findings[0].evidence,
+        )
+
     def test_empty_root_package_raises_value_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

@@ -45,6 +45,7 @@ def write_json(out_dir: Path, snapshot: GraphSnapshot, bundle: MetricBundle) -> 
                 "evidence": finding.evidence,
                 "di_markers": list(finding.di_markers),
                 "consumer_modules": list(finding.consumer_modules),
+                "intra_module_consumers": list(finding.intra_module_consumers),
             }
             for finding in findings
         ]

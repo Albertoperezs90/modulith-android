@@ -79,6 +79,16 @@ class VisibilityFinding:
     - ``internalize_candidate`` — no external references at all. Default
       verdict is flip to ``internal``.
     - ``keep_public_contract`` — has non-test external references.
+
+    ``intra_module_consumers`` carries the declaring module's Gradle path
+    when the analyzer attributed at least one consumer back to the
+    declaring module itself. The declaring module is then stripped from
+    the effective consumer set before classification (so a symbol whose
+    only callers live in its own module reclassifies to
+    ``internalize_candidate`` instead of ``keep_public_contract``), but
+    the original attribution is preserved here for transparency so the
+    reviewer can see why the audit considered "keep public" in the first
+    place. Empty when no intra-module attribution happened.
     """
 
     module: str
@@ -91,6 +101,7 @@ class VisibilityFinding:
     evidence: str
     di_markers: tuple[str, ...] = ()
     consumer_modules: tuple[str, ...] = ()
+    intra_module_consumers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
