@@ -551,7 +551,210 @@ def run(
                 )
             )
         classified[module] = out
+
+    # Service-locator interface detector (Proposal B9). A public
+    # interface whose property-member surface is 100% candidate-typed
+    # AND that has at least one cross-module consumer is structurally
+    # entangled: every blocked candidate it gates can only be flipped
+    # once the interface is reshaped. We tag the interface
+    # ``structural_blocker`` (additive — runs AFTER the A1 downgrade
+    # pass and any sticky-public rules so sticky wins) and stamp each
+    # blocked candidate with a back-pointer to the gating interface(s).
+    classified = _apply_service_locator_detector(classified, repo_root, target_modules)
     return classified
+
+
+def _apply_service_locator_detector(
+    classified: dict[str, list[VisibilityFinding]],
+    repo_root: Path,
+    target_modules: tuple[str, ...],
+) -> dict[str, list[VisibilityFinding]]:
+    """Tag service-locator interfaces + back-pointer their gated
+    candidates. See ``run`` for the policy summary.
+
+    Threshold: 100% of an interface's property-member types are
+    candidates AND the interface has ≥ 1 cross-module consumer. We
+    intentionally do not require a minimum property count — a single
+    property of candidate type already creates the entanglement the
+    proposal calls out (Pattern 4 in the fixtures doc).
+    """
+    from . import signature_index
+
+    # Index every finding by simple name + module so we can look up its
+    # classification and module-locality cheaply.
+    finding_index: dict[tuple[str, str], VisibilityFinding] = {}
+    candidates_by_name: dict[str, list[VisibilityFinding]] = defaultdict(list)
+    for findings in classified.values():
+        for f in findings:
+            finding_index[(f.simple_name, f.module)] = f
+            # A "candidate" for B9 is anything currently in
+            # internalize_candidate or blocked — i.e. a row whose ideal
+            # verdict is "flip to internal" but may already be pinned by
+            # A1. Sticky / DI / keep-public rows are NOT candidates.
+            if f.classification in ("internalize_candidate", "blocked"):
+                candidates_by_name[f.simple_name].append(f)
+
+    surfaces = signature_index.collect_interface_surfaces(repo_root, target_modules)
+
+    # Walk every interface surface and decide whether it qualifies as a
+    # structural blocker. Collect (interface_finding, [gated candidate
+    # findings]) pairs so we can apply both edits in a second pass and
+    # keep the rebuilt finding list deterministic.
+    interface_to_gated: dict[tuple[str, str], list[VisibilityFinding]] = {}
+    candidate_back_pointers: dict[tuple[str, str], set[str]] = defaultdict(set)
+    # Synthetic holder edges keyed by candidate (simple_name, module).
+    # Used to downgrade ``internalize_candidate`` rows that A1 missed
+    # because the holder lives inside an interface body (A1 only scans
+    # top-level signatures).
+    candidate_synthetic_edges: dict[tuple[str, str], list[HolderEdge]] = defaultdict(list)
+
+    for surface in surfaces:
+        iface_finding = finding_index.get((surface.holder, surface.module))
+        if iface_finding is None:
+            continue
+        # Sticky / DI rules win. Only consider interfaces whose current
+        # classification is one we are willing to override. ``blocked``
+        # and ``internalize_candidate`` are not interface-shaped in
+        # practice (an interface with zero consumers is rare); the
+        # common case is ``keep_public_contract`` (cross-module
+        # consumer exists). Sticky-public classifications introduced by
+        # later proposals (A4 keep_public_sticky, etc.) are skipped
+        # here so the stronger signal wins.
+        if iface_finding.classification != "keep_public_contract":
+            continue
+        # Require at least one cross-module consumer (other than the
+        # declaring module itself).
+        cross_module_consumers = {
+            m for m in iface_finding.consumer_modules if m != iface_finding.module
+        }
+        if not cross_module_consumers:
+            continue
+        gated: list[VisibilityFinding] = []
+        gated_edge_records: list[tuple[VisibilityFinding, HolderEdge]] = []
+        all_property_types_are_candidates = True
+        for prop in surface.properties:
+            prop_types = list(prop.types)
+            # If the property has no referenced types (e.g. a builtin
+            # type that got filtered out), the interface is NOT a pure
+            # service locator. Reject.
+            if not prop_types:
+                all_property_types_are_candidates = False
+                break
+            for type_name in prop_types:
+                matches = candidates_by_name.get(type_name, [])
+                if not matches:
+                    all_property_types_are_candidates = False
+                    break
+                for match in matches:
+                    gated.append(match)
+                    gated_edge_records.append(
+                        (
+                            match,
+                            HolderEdge(
+                                holder=surface.holder,
+                                member=prop.member,
+                                module=surface.module,
+                            ),
+                        )
+                    )
+            if not all_property_types_are_candidates:
+                break
+        if not all_property_types_are_candidates or not gated:
+            continue
+        interface_to_gated[(surface.holder, surface.module)] = sorted(
+            {(g.simple_name, g.module): g for g in gated}.values(),
+            key=lambda g: (g.module, g.simple_name),
+        )
+        for gated_finding, edge in gated_edge_records:
+            key = (gated_finding.simple_name, gated_finding.module)
+            candidate_back_pointers[key].add(surface.holder)
+            candidate_synthetic_edges[key].append(edge)
+
+    if not interface_to_gated:
+        return classified
+
+    # Rebuild ``classified`` so the affected findings carry the new
+    # classification / evidence / back-pointer. ``VisibilityFinding`` is
+    # frozen so we re-construct rather than mutate in place.
+    rebuilt: dict[str, list[VisibilityFinding]] = {}
+    for module, findings in classified.items():
+        new_findings: list[VisibilityFinding] = []
+        for f in findings:
+            key = (f.simple_name, f.module)
+            if key in interface_to_gated:
+                gated = interface_to_gated[key]
+                gated_names = sorted({g.simple_name for g in gated})
+                evidence = (
+                    "service-locator interface; blocks candidates: "
+                    + ", ".join(gated_names)
+                )
+                new_findings.append(_replace_finding(
+                    f, classification="structural_blocker", evidence=evidence
+                ))
+                continue
+            if key in candidate_back_pointers:
+                gated_by = tuple(sorted(candidate_back_pointers[key]))
+                synthetic_edges = sorted(
+                    candidate_synthetic_edges[key],
+                    key=lambda e: (e.module, e.holder, e.member),
+                )
+                # Promote ``internalize_candidate`` rows that A1 missed
+                # (the holder lives in an interface body, which A1's
+                # top-level signature scan doesn't cover) to ``blocked``
+                # with the synthetic holder chain. Rows already in
+                # ``blocked`` keep their existing chain (A1 found at
+                # least one holder); we merge the synthetic edges into
+                # the existing chain only if there's headroom under the
+                # render cap so the chain stays readable.
+                if f.classification == "internalize_candidate":
+                    chain = tuple(synthetic_edges[: signature_index.MAX_CHAIN_DEPTH])
+                    evidence = _format_blocked_evidence(synthetic_edges, chain)
+                    new_findings.append(_replace_finding(
+                        f,
+                        classification="blocked",
+                        evidence=evidence,
+                        holder_chain=chain,
+                        gated_by_interfaces=gated_by,
+                    ))
+                    continue
+                if f.classification == "blocked":
+                    new_findings.append(_replace_finding(
+                        f, gated_by_interfaces=gated_by
+                    ))
+                    continue
+                # Other classifications (sticky, di_required, etc.) are
+                # left as-is — they win over B9. The back-pointer is
+                # dropped because the structural-blocker entanglement
+                # only matters once the candidate is actually a
+                # candidate.
+            new_findings.append(f)
+        rebuilt[module] = new_findings
+    return rebuilt
+
+
+def _replace_finding(finding: VisibilityFinding, **changes) -> VisibilityFinding:
+    """Return a new ``VisibilityFinding`` with the given fields replaced.
+
+    ``VisibilityFinding`` is frozen; we use ``dataclasses.replace``-style
+    rebuild without importing ``dataclasses.replace`` so the function
+    keeps explicit control over which fields propagate (all of them, by
+    default)."""
+    return VisibilityFinding(
+        module=changes.get("module", finding.module),
+        package=changes.get("package", finding.package),
+        simple_name=changes.get("simple_name", finding.simple_name),
+        kind=changes.get("kind", finding.kind),
+        file_path=changes.get("file_path", finding.file_path),
+        line=changes.get("line", finding.line),
+        classification=changes.get("classification", finding.classification),
+        evidence=changes.get("evidence", finding.evidence),
+        di_markers=changes.get("di_markers", finding.di_markers),
+        consumer_modules=changes.get("consumer_modules", finding.consumer_modules),
+        holder_chain=changes.get("holder_chain", finding.holder_chain),
+        gated_by_interfaces=changes.get(
+            "gated_by_interfaces", finding.gated_by_interfaces
+        ),
+    )
 
 
 def _attribute_consumers(

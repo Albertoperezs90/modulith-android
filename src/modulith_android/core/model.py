@@ -104,6 +104,19 @@ class VisibilityFinding:
       public ABI. ``holder_chain`` carries the (truncated) list of
       holders so the row can render the chain inline.
     - ``keep_public_contract`` — has non-test external references.
+    - ``structural_blocker`` — a public interface that gates one or
+      more ``blocked`` candidates because every property member's type
+      is itself an internalisation candidate elsewhere in the audit.
+      Flagged so reviewers see the entanglement at a glance — the tool
+      surfaces it but does NOT propose a refactor. ``evidence`` lists
+      the blocked candidates the interface gates; each gated candidate
+      carries a ``gated_by_interfaces`` back-pointer to the interface(s)
+      that pin it.
+
+    ``gated_by_interfaces`` is set only for declarations classified as
+    ``blocked`` and is the back-pointer side of the B9 detector: the
+    list of simple names of public interfaces in the audit that gate
+    this candidate via a service-locator-shaped property.
     """
 
     module: str
@@ -117,6 +130,7 @@ class VisibilityFinding:
     di_markers: tuple[str, ...] = ()
     consumer_modules: tuple[str, ...] = ()
     holder_chain: tuple[HolderEdge, ...] = ()
+    gated_by_interfaces: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
