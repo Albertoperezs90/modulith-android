@@ -1,0 +1,2 @@
+:moduleA Holder keep_public_contract []
+:moduleA Payload blocked [:moduleA Holder.payload]
