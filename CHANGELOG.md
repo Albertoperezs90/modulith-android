@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Visibility audit excludes the declaring module's own Gradle path from
+  a declaration's effective consumer set before classification. A public
+  symbol whose only callers roll up to its own module — for example a
+  top-level extension function reachable only from a sibling variant
+  source set inside the same module — now classifies as
+  `internalize_candidate` instead of `keep_public_contract`. The
+  original intra-module attribution is preserved on the new
+  `VisibilityFinding.intra_module_consumers` field so reviewers can see
+  why the audit ever considered "keep public" for that row.
+
 ## [0.1.2] — 2026-05-30
 
 ### Added
