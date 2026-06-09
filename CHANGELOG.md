@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Member-form import detection in the visibility audit's consumer scan.
+  Imports of the shape `import <pkg>.<Parent>.<member>` — pulling a
+  `const val`, a function, or an enum entry directly out of an `object`
+  or companion — are now attributed to the parent symbol instead of
+  being silently dropped. Previously the consumer-side FQN never matched
+  any declaration in the index (declarations are keyed on the simple
+  name, e.g. `Constants`, not the member FQN), so an `object` whose only
+  external usages were member-form imports was mis-classified as
+  `internalize_candidate`. The detection rule is lexical and Kotlin
+  convention-driven — the parent identifier must start with an uppercase
+  letter — so plain `import <pkg>.helper` shapes for top-level functions
+  pass through unchanged.
 - Cross-source-set scanning in the visibility audit. The analyzer now
   walks every Gradle source set discovered on disk under each target
   module's `src/` (e.g. `src/main`, `src/debug`, and flavor source sets
