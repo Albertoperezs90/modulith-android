@@ -638,8 +638,28 @@ def _classify(
 ) -> tuple[str, str]:
     """Return ``(classification, evidence)``. Priority order: ``di_required``
     > ``star_import_uncertain`` > ``test_only_consumer`` >
-    ``internalize_candidate`` > ``keep_public_contract``."""
+    ``internalize_candidate`` > ``keep_public_contract``.
+
+    DI cross-check (Proposal B7). When a declaration carries one or more DI
+    markers, the framework's annotation processor only needs to see it
+    inside the declaring module. If no source file OUTSIDE the declaring
+    module references the symbol — neither in production code nor in
+    test sources — flipping it to ``internal`` is safe as long as its
+    DI registration is internalized alongside. We downgrade the row
+    from ``di_required`` to ``internalize_candidate`` and surface the
+    original DI marker(s) on the evidence string so reviewers see why
+    it was flagged DI in the first place. A1's holder-graph check
+    (further down the pipeline in :func:`run`) can still re-promote
+    the row to ``blocked`` if another public declaration mentions the
+    type on its signature.
+    """
     if di_markers:
+        if direct_count == 0 and test_direct_count == 0 and star_count == 0:
+            return (
+                "internalize_candidate",
+                f"DI annotation {', '.join(di_markers)}; "
+                "no cross-module reference — flippable alongside its DI registration",
+            )
         return (
             "di_required",
             f"DI markers: {', '.join(di_markers)}",

@@ -124,7 +124,13 @@ class VisibilityAuditTest(unittest.TestCase):
         self.assertEqual(findings[0].classification, "test_only_consumer")
         self.assertIn(":feature:feed", findings[0].consumer_modules)
 
-    def test_hilt_module_annotation_classifies_di_required(self):
+    def test_hilt_module_annotation_with_cross_module_consumer_classifies_di_required(self):
+        """A Hilt ``@Module``-annotated class with at least one cross-module
+        consumer stays ``di_required``. The B7 cross-check (Proposal) only
+        downgrades DI rows whose symbol is unreferenced outside the
+        declaring module; here ``:feature:feed`` imports ``D`` so the row
+        keeps its ``di_required`` verdict.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _make_target_module(
@@ -135,10 +141,23 @@ class VisibilityAuditTest(unittest.TestCase):
                     "D.kt": "@Module\nclass D",
                 },
             )
+            _write(
+                repo
+                / "feature"
+                / "feed"
+                / "src"
+                / "main"
+                / "java"
+                / "com"
+                / "example"
+                / "feed"
+                / "Use.kt",
+                "package com.example.feed\n\nimport com.example.network.D\n\nclass Use(val d: D)\n",
+            )
             result = visibility_audit.run(
                 repo,
                 target_modules=(":core:network",),
-                all_modules=[":core:network"],
+                all_modules=[":core:network", ":feature:feed"],
                 root_package="com.example",
             )
         findings = result[":core:network"]
