@@ -58,6 +58,7 @@ def _visibility_rows(bundle: MetricBundle) -> tuple[list[dict], dict[str, int]]:
                     "evidence": f.evidence,
                     "di_markers": list(f.di_markers),
                     "consumer_modules": list(f.consumer_modules),
+                    "intra_module_consumers": list(f.intra_module_consumers),
                 }
             )
             counts[f.classification] += 1
