@@ -1081,7 +1081,10 @@ def _bucket_for(finding: VisibilityFinding) -> str:
         # Defensive: a ``blocked`` row without a chain shouldn't happen,
         # but fall back to ``needs_review`` so we never silently mislabel.
         return "needs_review"
-    if all(edge.module == finding.module for edge in finding.holder_chain) and not external_consumers:
+    all_intra = all(
+        edge.module == finding.module for edge in finding.holder_chain
+    )
+    if all_intra and not external_consumers:
         return "needs_scope_expansion"
     return "needs_review"
 
