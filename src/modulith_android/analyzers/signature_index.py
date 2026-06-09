@@ -653,6 +653,258 @@ def _split_supertypes(slice_text: str) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class InterfaceProperty:
+    """A single property member declared inside a public interface body.
+
+    Used by the B9 service-locator detector. Properties are collected by
+    a lightweight body scan (we look for ``val name: Type`` / ``var name:
+    Type`` lines inside the interface block) rather than the top-level
+    declaration regex, because interface members live indented inside
+    the body and the top-level scan deliberately skips them.
+    """
+
+    holder: str
+    """Simple name of the enclosing public interface."""
+
+    member: str
+    """The property's slot label, e.g. ``UseCaseLocator.useCase``."""
+
+    types: tuple[str, ...]
+    """Simple names of every type referenced by the property's type
+    expression (post ``_split_type_expression`` filtering)."""
+
+
+@dataclass(frozen=True)
+class InterfaceSurface:
+    """Public-interface declaration plus its property-member surface.
+
+    Used by the B9 service-locator detector to evaluate whether the
+    interface looks like a service locator (every property's type is an
+    internalisation candidate elsewhere in the audit).
+    """
+
+    holder: str
+    """Simple name of the public interface."""
+
+    module: str
+    """Gradle path of the declaring module."""
+
+    properties: tuple[InterfaceProperty, ...]
+    """Every property declared in the interface body, in source order."""
+
+
+# Property line inside an interface body. Matches indented ``val foo: Type``
+# / ``var foo: Type`` shapes. The leading whitespace requirement is what
+# keeps us from matching top-level properties (those start at column 0
+# and are handled by the top-level scan).
+_INTERFACE_PROPERTY_RE = re.compile(
+    r"""
+    ^\s+                              # member lines are indented inside the body
+    (?:(?:abstract|open|override|final)\s+)*  # optional member modifiers
+    (?P<kw>val|var)\s+
+    (?P<name>[A-Za-z_][\w]*)\s*
+    :\s*(?P<type>[^={\n]+?)
+    \s*(?:$|//|/\*)                   # eol or start of inline comment
+    """,
+    re.VERBOSE,
+)
+
+
+def collect_interface_surfaces(
+    repo_root: Path,
+    target_modules: Iterable[str],
+) -> list[InterfaceSurface]:
+    """Walk every ``src/main`` file under ``target_modules`` and return
+    one :class:`InterfaceSurface` per public top-level interface that
+    declares at least one property member.
+
+    Only ``interface`` declarations are returned; ``class``, ``object``,
+    ``fun interface``, ``sealed interface``, ``annotation class`` etc.
+    are out of scope for B9 (the service-locator pattern is specifically
+    an open interface, not a sealed/value/fun-interface shape).
+    """
+    surfaces: list[InterfaceSurface] = []
+    for module in target_modules:
+        root = module_root(repo_root, module)
+        src_root = root / "src"
+        if not src_root.exists():
+            continue
+        for source in _iter_kotlin_sources(src_root):
+            surfaces.extend(_interfaces_in_file(source, module))
+    return surfaces
+
+
+def _interfaces_in_file(file_path: Path, module: str) -> list[InterfaceSurface]:
+    """Yield one :class:`InterfaceSurface` per public top-level interface
+    declared in ``file_path`` that has at least one property member.
+
+    We deliberately scan the body lexically (brace counting from the
+    declaration's opening ``{`` until the matching closing ``}``). The
+    visibility audit's top-level regex skips indented declarations on
+    purpose, so this scanner re-collects them under the interface that
+    declares them.
+    """
+    try:
+        raw = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    text = _strip_block_comments(raw)
+    lines = text.splitlines()
+    out: list[InterfaceSurface] = []
+
+    i = 0
+    while i < len(lines):
+        raw_line = lines[i]
+        if raw_line[:1] in (" ", "\t") or not raw_line.strip():
+            i += 1
+            continue
+        line = _strip_leading_annotations(raw_line)
+        if not line.strip():
+            i += 1
+            continue
+        match = _DECL_RE.match(line.lstrip())
+        if not match:
+            i += 1
+            continue
+        modifiers = match.group("modifiers") or ""
+        kind_token = match.group("kind").rstrip()
+        # Only plain ``interface`` — not ``fun interface`` (functional
+        # interfaces have a single abstract method, no property surface)
+        # nor ``sealed interface`` (closed hierarchy, semantically a
+        # different shape from the service-locator pattern).
+        if kind_token != "interface":
+            i += 1
+            continue
+        mod_tokens = modifiers.split()
+        if "fun" in mod_tokens or "sealed" in mod_tokens:
+            i += 1
+            continue
+        if not _is_public(modifiers):
+            i += 1
+            continue
+        holder = match.group("name")
+        # Walk forward to the first ``{`` (the body opens there). Once
+        # we find it, brace-count until the matching ``}`` so nested
+        # blocks (object expressions, type-parameter where-clauses with
+        # block bodies) are handled.
+        body_start, body_end = _interface_body_range(lines, i)
+        if body_start == -1 or body_end == -1:
+            i += 1
+            continue
+        properties = _collect_interface_properties(lines, body_start + 1, body_end, holder)
+        if properties:
+            out.append(
+                InterfaceSurface(
+                    holder=holder,
+                    module=module,
+                    properties=tuple(properties),
+                )
+            )
+        i = body_end + 1
+    return out
+
+
+def _interface_body_range(lines: list[str], start: int) -> tuple[int, int]:
+    """Find the line index of the opening ``{`` and matching ``}`` for an
+    interface declaration whose header starts at ``lines[start]``.
+
+    Returns ``(open_line_idx, close_line_idx)`` or ``(-1, -1)`` when the
+    interface has no body (header-only ``interface Foo`` declaration).
+    """
+    open_idx = -1
+    j = start
+    # Scan up to a small look-ahead window for the body open brace so we
+    # don't accidentally pick up a brace from an unrelated later
+    # declaration.
+    paren_depth = 0
+    angle_depth = 0
+    while j < len(lines):
+        line = lines[j]
+        for ch in line:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif ch == "{" and paren_depth == 0 and angle_depth == 0:
+                open_idx = j
+                break
+        if open_idx != -1:
+            break
+        # Header-only declarations end with a non-brace, non-continuation
+        # token on a single line. Bail out if we see another top-level
+        # declaration starting at column 0.
+        if j > start and line[:1] not in (" ", "\t") and line.strip():
+            return (-1, -1)
+        j += 1
+    if open_idx == -1:
+        return (-1, -1)
+    # Brace-count from the line after the opening ``{`` (we count braces
+    # on the opening line itself starting from after the ``{``).
+    depth = 0
+    # Re-walk the opening line from the column of the opening brace.
+    open_line = lines[open_idx]
+    started = False
+    for ch in open_line:
+        if not started:
+            if ch == "{":
+                started = True
+                depth = 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return (open_idx, open_idx)
+    j = open_idx + 1
+    while j < len(lines) and depth > 0:
+        for ch in lines[j]:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return (open_idx, j)
+        j += 1
+    return (-1, -1)
+
+
+def _collect_interface_properties(
+    lines: list[str], start: int, end_inclusive: int, holder: str
+) -> list[InterfaceProperty]:
+    """Pull every ``val name: Type`` / ``var name: Type`` line inside an
+    interface body (``lines[start..end_inclusive]``)."""
+    props: list[InterfaceProperty] = []
+    for idx in range(start, end_inclusive + 1):
+        if idx >= len(lines):
+            break
+        line = lines[idx]
+        m = _INTERFACE_PROPERTY_RE.match(line)
+        if not m:
+            continue
+        prop_name = m.group("name")
+        type_expr = m.group("type")
+        # NOTE: keep properties whose type expression resolves to ``()``
+        # (built-in types like ``String``/``Int`` are filtered out by
+        # ``_split_type_expression``). The B9 detector needs to see the
+        # property so it can correctly reject interfaces where not every
+        # property is candidate-typed.
+        types = tuple(_split_type_expression(type_expr))
+        props.append(
+            InterfaceProperty(
+                holder=holder,
+                member=f"{holder}.{prop_name}",
+                types=types,
+            )
+        )
+    return props
+
+
 def _header_type_arguments(header: str) -> list[str]:
     """Pull type-argument identifiers out of the *first* depth-0 ``<...>``
     slice in a class / interface / object header, e.g. ``class
