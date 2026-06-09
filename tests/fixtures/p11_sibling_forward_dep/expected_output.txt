@@ -1,0 +1,2 @@
+:moduleA Foo blocked [:moduleB Bar.foo]
+:moduleB Bar internalize_candidate []
