@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tooling that consumes the JSON output.
 - Per-phase progress line for the signature-index build (suppressed by
   `--quiet`, same as the other phases).
+- DI-required impl cross-check in the visibility audit. A declaration
+  carrying a Hilt/Koin annotation (`@Module`, `@Provides`, `@Single`,
+  `@Factory`, …) is now cross-referenced against the import index: if
+  no source file outside the declaring module references the symbol —
+  in production or test sources — the row is downgraded from
+  `di_required` to `internalize_candidate` and the original DI marker
+  is kept visible on the evidence string for context. The
+  transitive-exposure scanner runs after, so a DI impl that is itself
+  held by another public declaration still lands on `blocked`. Removes
+  the bulk of the "DI required" noise on impl classes whose annotation
+  was the only thing pinning them public.
 
 ### Changed
 
