@@ -24,7 +24,7 @@ from .wizard import run_wizard
 # Total number of phases the default run emits to stderr. Kept here so the
 # ``[N/M]`` counter stays in sync with what ``flows.analyze`` actually does;
 # bump in one place when adding a stage.
-_PHASE_TOTAL = 7
+_PHASE_TOTAL = 8
 
 
 def _build_parser() -> argparse.ArgumentParser:

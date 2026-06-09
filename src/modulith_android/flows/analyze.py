@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from ..analyzers import unused_module_deps, visibility_audit
+from ..analyzers import signature_index, unused_module_deps, visibility_audit
 from ..common.paths import discover_modules
 from ..config import ModulithConfig
 from ..core.cascades import used_by_transitive_sets
@@ -63,7 +63,25 @@ def run(
             suffix=f"- {len(cycles)} cycles, {len(violations)} violations",
         )
 
-    # Phase 5 — visibility audit (optional).
+    # Phase 5 — signature index (Proposal A1 reverse-edge graph). Built
+    # separately so ``--quiet`` still suppresses the per-phase line and
+    # the ``[N/M]`` counter stays meaningful. The graph itself is also
+    # built inside ``visibility_audit.run``; we surface this step so the
+    # user sees the work happening on large repos where the scan can
+    # dominate the visibility audit's wall-clock cost.
+    if config.visibility.target_modules:
+        signature_graph = signature_index.build_graph(
+            repo_root, config.visibility.target_modules
+        )
+    else:
+        signature_graph = {}
+    if progress is not None:
+        progress.step(
+            "building signature index",
+            suffix=f"- {len(signature_graph)} referenced types",
+        )
+
+    # Phase 6 — visibility audit (optional).
     if config.visibility.target_modules:
         visibility_findings = visibility_audit.run(
             repo_root,
