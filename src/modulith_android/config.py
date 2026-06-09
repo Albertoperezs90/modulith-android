@@ -1,6 +1,6 @@
 """Read and validate ``modulith.toml``.
 
-The config has four sections:
+The config has five sections:
 
 - ``[scan]`` — ``root_package`` (string) is the Java/Kotlin root package the
   visibility analyzer uses to scope its import-index scan.
@@ -10,6 +10,12 @@ The config has four sections:
 - ``[visibility]`` — ``target_modules`` (list of Gradle paths) selects the
   modules whose public API is enumerated. Optional; missing means skip the
   visibility audit.
+- ``[sticky_public]`` — ``rules`` (list of inline tables) extends the
+  default annotation-processor rule pack with user-defined rules. Each
+  entry has ``annotation`` (FQN), ``relationship`` (``"self"`` /
+  ``"field_types"`` / ``"method_return_types"``), and an optional
+  ``condition`` (substring required in the annotation's argument
+  list). Optional; missing means only the default pack runs.
 - ``[[violations]]`` — array of tables, each with ``from`` and ``to`` layer
   names. Each entry defines one forbidden directed edge between layers.
   Optional; missing means no violation rules are active.
@@ -48,6 +54,26 @@ class VisibilityConfig:
 
 
 @dataclass(frozen=True)
+class StickyRuleConfig:
+    """One user-defined entry in ``[sticky_public].rules``.
+
+    Mirrors :class:`analyzers.sticky_rules.StickyRule` so the loader can
+    stay independent of the analyzer module. The flow layer converts
+    these into ``StickyRule`` instances and merges them with the default
+    rule pack.
+    """
+
+    annotation: str
+    relationship: str
+    condition: str | None = None
+
+
+@dataclass(frozen=True)
+class StickyPublicConfig:
+    rules: tuple[StickyRuleConfig, ...] = ()
+
+
+@dataclass(frozen=True)
 class ViolationRule:
     from_layer: str
     to_layer: str
@@ -58,6 +84,7 @@ class ModulithConfig:
     scan: ScanConfig
     layers: LayersConfig
     visibility: VisibilityConfig = field(default_factory=VisibilityConfig)
+    sticky_public: StickyPublicConfig = field(default_factory=StickyPublicConfig)
     violations: tuple[ViolationRule, ...] = ()
 
     def violations_as_frozenset(self) -> frozenset[tuple[str, str]]:
@@ -129,6 +156,55 @@ def _from_mapping(raw: dict[str, Any], path: Path) -> ModulithConfig:
             f"modulith.toml at {path}: [visibility] must be a table."
         )
 
+    sticky_raw = raw.get("sticky_public")
+    if sticky_raw is None:
+        sticky_public = StickyPublicConfig()
+    elif isinstance(sticky_raw, dict):
+        rules_raw = sticky_raw.get("rules", [])
+        if not isinstance(rules_raw, list):
+            raise ValueError(
+                f"modulith.toml at {path}: [sticky_public].rules must be a list of "
+                "inline tables."
+            )
+        sticky_rules: list[StickyRuleConfig] = []
+        _allowed_relationships = {"self", "field_types", "method_return_types"}
+        for idx, entry in enumerate(rules_raw):
+            if not isinstance(entry, dict):
+                raise ValueError(
+                    f"modulith.toml at {path}: [sticky_public].rules[{idx}] must be "
+                    "an inline table with `annotation` and `relationship` keys."
+                )
+            annotation = entry.get("annotation")
+            relationship = entry.get("relationship")
+            condition = entry.get("condition")
+            if not isinstance(annotation, str) or not annotation:
+                raise ValueError(
+                    f"modulith.toml at {path}: [sticky_public].rules[{idx}].annotation "
+                    "must be a non-empty string."
+                )
+            if relationship not in _allowed_relationships:
+                raise ValueError(
+                    f"modulith.toml at {path}: [sticky_public].rules[{idx}].relationship "
+                    f"must be one of {sorted(_allowed_relationships)}."
+                )
+            if condition is not None and not isinstance(condition, str):
+                raise ValueError(
+                    f"modulith.toml at {path}: [sticky_public].rules[{idx}].condition "
+                    "must be a string when present."
+                )
+            sticky_rules.append(
+                StickyRuleConfig(
+                    annotation=annotation,
+                    relationship=relationship,
+                    condition=condition,
+                )
+            )
+        sticky_public = StickyPublicConfig(rules=tuple(sticky_rules))
+    else:
+        raise ValueError(
+            f"modulith.toml at {path}: [sticky_public] must be a table."
+        )
+
     violations_raw = raw.get("violations", [])
     if not isinstance(violations_raw, list):
         raise ValueError(
@@ -154,5 +230,6 @@ def _from_mapping(raw: dict[str, Any], path: Path) -> ModulithConfig:
         scan=ScanConfig(root_package=root_package),
         layers=layers,
         visibility=visibility,
+        sticky_public=sticky_public,
         violations=tuple(rules),
     )
