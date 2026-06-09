@@ -1002,7 +1002,88 @@ def run(
         matches = _sticky_rules.apply_rules(repo_root, classified, rules_to_apply)
         if matches:
             classified = _apply_sticky_matches(classified, matches)
+
+    # 5. Confidence stratification (Proposal C12). Walk every classified
+    #    finding once more and assign ``confidence_bucket`` to candidate
+    #    rows. Rows whose classification is not ``internalize_candidate``
+    #    or ``blocked`` keep the default ``None`` — they are not flip
+    #    candidates and the report renders them outside the bucket
+    #    summary. Bucket assignment is purely a function of the existing
+    #    finding fields (``classification``, ``holder_chain``,
+    #    ``consumer_modules``, ``module``); no extra repo scan needed.
+    classified = _assign_confidence_buckets(classified)
     return classified
+
+
+def _assign_confidence_buckets(
+    classified: dict[str, list[VisibilityFinding]],
+) -> dict[str, list[VisibilityFinding]]:
+    """Populate ``confidence_bucket`` on every candidate finding.
+
+    Bucket rules:
+
+    - ``internalize_candidate`` + empty ``holder_chain`` + no external
+      consumer modules → ``ready_to_flip``.
+    - ``blocked`` + every ``holder_chain`` edge declares ``module ==
+      finding.module`` + no external consumer → ``needs_scope_expansion``.
+    - Any other ``internalize_candidate`` / ``blocked`` row →
+      ``needs_review``. This catches cross-module holder edges and the
+      defensive case where a candidate somehow still carries a
+      cross-module consumer (e.g. a future classifier that emits
+      candidates with attached test consumers).
+    """
+    out: dict[str, list[VisibilityFinding]] = {}
+    for module, findings in classified.items():
+        rewritten: list[VisibilityFinding] = []
+        for f in findings:
+            if f.classification not in ("internalize_candidate", "blocked"):
+                rewritten.append(f)
+                continue
+            bucket = _bucket_for(f)
+            rewritten.append(
+                VisibilityFinding(
+                    module=f.module,
+                    package=f.package,
+                    simple_name=f.simple_name,
+                    kind=f.kind,
+                    file_path=f.file_path,
+                    line=f.line,
+                    classification=f.classification,
+                    evidence=f.evidence,
+                    di_markers=f.di_markers,
+                    consumer_modules=f.consumer_modules,
+                    holder_chain=f.holder_chain,
+                    member_of=f.member_of,
+                    confidence_bucket=bucket,
+                )
+            )
+        out[module] = rewritten
+    return out
+
+
+def _bucket_for(finding: VisibilityFinding) -> str:
+    """Return the confidence bucket name for a candidate-classified
+    finding. See ``_assign_confidence_buckets`` for the rules.
+    """
+    external_consumers = tuple(
+        c for c in finding.consumer_modules if c != finding.module
+    )
+    if finding.classification == "internalize_candidate":
+        if not finding.holder_chain and not external_consumers:
+            return "ready_to_flip"
+        if finding.holder_chain and all(
+            edge.module == finding.module for edge in finding.holder_chain
+        ):
+            return "needs_scope_expansion"
+        return "needs_review"
+    # blocked
+    if not finding.holder_chain:
+        # Defensive: a ``blocked`` row without a chain shouldn't happen,
+        # but fall back to ``needs_review`` so we never silently mislabel.
+        return "needs_review"
+    if all(edge.module == finding.module for edge in finding.holder_chain) and not external_consumers:
+        return "needs_scope_expansion"
+    return "needs_review"
 
 
 def _member_referenced_types(header: str) -> list[str]:
