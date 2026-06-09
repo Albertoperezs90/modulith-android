@@ -1,0 +1,1 @@
+:moduleA Dto test_only_consumer [:moduleB]
