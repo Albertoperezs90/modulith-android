@@ -1,0 +1,2 @@
+:moduleA AppLocator structural_blocker [] gated_by=[]
+:moduleA UseCase blocked [:moduleA AppLocator.useCase] gated_by=[AppLocator]
