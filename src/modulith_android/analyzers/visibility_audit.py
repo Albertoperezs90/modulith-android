@@ -14,6 +14,10 @@ classifies each declaration as one of:
   source sets (``src/test``, ``src/sharedTest``, ``src/androidTest``,
   ``testFixtures``). Move to ``testFixtures`` rather than leaving public.
 - ``internalize_candidate`` — no external references anywhere.
+- ``blocked`` — no external references, but another still-public
+  declaration mentions this type on its public ABI (property type,
+  constructor parameter, function return, supertype, ...). Flipping
+  ``internal`` here alone would break the holder's public ABI.
 - ``keep_public_contract`` — has external references from non-test code.
 
 False positives are intentionally not auto-corrected. The tool surfaces
@@ -28,7 +32,7 @@ from pathlib import Path
 from typing import Iterable
 
 from ..common.paths import module_root
-from ..core.model import VisibilityFinding
+from ..core.model import HolderEdge, VisibilityFinding
 
 # Source-set markers that flip a reference into "test-only" territory.
 _TEST_SOURCE_MARKERS: tuple[str, ...] = (
@@ -430,12 +434,22 @@ def run(
     """
     if not target_modules:
         return {}
+    # Local import to avoid circular dependency: signature_index reuses
+    # the declaration regexes and helpers defined in this module.
+    from . import signature_index
+
     modules_for_attribution = tuple(all_modules) if all_modules else target_modules
     target_set = set(target_modules)
 
     direct, star, test_direct, test_star = _build_import_index(
         repo_root, target_set, root_package
     )
+
+    # Build the reverse-edge graph once per audit run. Maps a referenced
+    # type's simple name to the list of public declarations that hold it
+    # on their signature. Used to downgrade ``internalize_candidate``
+    # rows whose type still appears in a holder's public ABI.
+    holder_graph = signature_index.build_graph(repo_root, target_modules)
 
     # 1. Enumerate declarations per target module.
     findings_by_module: dict[str, list[VisibilityFinding]] = {}
@@ -489,6 +503,38 @@ def run(
                 consumer_modules=consumer_modules,
                 test_consumer_modules=test_consumer_modules,
             )
+
+            # Transitive type-exposure downgrade (Proposal A1). A
+            # candidate whose simple name appears in another public
+            # declaration's signature would, if flipped to ``internal``,
+            # surface as "public X exposes its internal type Y" at
+            # compile time. We move it from ``internalize_candidate``
+            # into the new ``blocked`` bucket and attach the (truncated)
+            # holder chain so reviewers can see what's pinning it.
+            holder_chain: tuple[HolderEdge, ...] = ()
+            if classification == "internalize_candidate":
+                raw_edges = holder_graph.get(f.simple_name, [])
+                # Filter out self-edges — a declaration that mentions
+                # itself (e.g. ``fun foo(): Self``) is not a blocker.
+                external_edges = [
+                    edge
+                    for edge in raw_edges
+                    if not (edge.holder == f.simple_name and edge.module == f.module)
+                ]
+                if external_edges:
+                    chain = signature_index.holder_chain_for(
+                        {f.simple_name: external_edges},
+                        f.simple_name,
+                    )
+                    holder_chain = tuple(
+                        HolderEdge(holder=e.holder, member=e.member, module=e.module)
+                        for e in chain
+                    )
+                    classification = "blocked"
+                    evidence = _format_blocked_evidence(
+                        external_edges, holder_chain
+                    )
+
             out.append(
                 VisibilityFinding(
                     module=f.module,
@@ -501,6 +547,7 @@ def run(
                     evidence=evidence,
                     di_markers=f.di_markers,
                     consumer_modules=tuple(sorted(consumer_modules | test_consumer_modules)),
+                    holder_chain=holder_chain,
                 )
             )
         classified[module] = out
@@ -516,6 +563,26 @@ def _attribute_consumers(
         if module is not None:
             out.add(module)
     return out
+
+
+def _format_blocked_evidence(
+    all_edges: list[HolderEdge],
+    chain: tuple[HolderEdge, ...],
+) -> str:
+    """Render the evidence string for a ``blocked`` candidate.
+
+    The string lists the (truncated) holder chain inline so the report
+    rows stay readable. Truncation depth is decided by the caller; we
+    add a "(+N more)" tail when ``all_edges`` is longer than ``chain``.
+    """
+    rendered = [f"{edge.module} {edge.member}" for edge in chain]
+    remaining = max(0, len(all_edges) - len(chain))
+    suffix = f" (+{remaining} more)" if remaining else ""
+    return (
+        "0 imports, but held by: "
+        + ", ".join(rendered)
+        + suffix
+    )
 
 
 def _classify(

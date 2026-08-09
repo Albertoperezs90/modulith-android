@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Transitive type-exposure scanner (`analyzers/signature_index.py`).
+  Builds a reverse-edge graph of which still-public declarations hold a
+  given type on their public ABI (property, constructor parameter,
+  function parameter, function return, supertype, and depth-1 type
+  arguments). Lexical / regex driven — inferred property-getter return
+  types, generic bounds beyond depth 1, and `typealias` chains are
+  documented out-of-scope and tracked as later PRs.
+- New `blocked` visibility classification. A declaration with zero
+  external imports is now downgraded from `internalize_candidate` to
+  `blocked` whenever the graph reports a non-empty holder set; the row
+  carries the truncated holder chain (max depth 3) so reviewers can see
+  the chain inline in both the JSON export and the HTML report.
+- `HolderEdge` field on `VisibilityFinding.holder_chain` for downstream
+  tooling that consumes the JSON output.
+- Per-phase progress line for the signature-index build (suppressed by
+  `--quiet`, same as the other phases).
+
 ## [0.1.2] — 2026-05-30
 
 ### Added

@@ -61,6 +61,24 @@ class UnusedModuleDepFinding:
 
 
 @dataclass(frozen=True)
+class HolderEdge:
+    """A single edge in the public-ABI exposure graph.
+
+    Built by ``analyzers.signature_index`` and surfaced on every
+    ``VisibilityFinding`` whose classification is ``blocked``. The
+    ``holder`` is the still-public declaration that mentions the
+    candidate type on its signature; ``member`` is the slot the type
+    sits in (``Holder.payload`` for a property, ``Bar.foo`` for a
+    constructor parameter, ``Service`` for a supertype); ``module`` is
+    the Gradle path of the holder's declaring module.
+    """
+
+    holder: str
+    member: str
+    module: str
+
+
+@dataclass(frozen=True)
 class VisibilityFinding:
     """A top-level Kotlin/Java declaration in a target module along with
     the analyzer's verdict about whether it can be narrowed from ``public``
@@ -78,6 +96,13 @@ class VisibilityFinding:
       ``testFixtures``). Candidate for ``testFixtures`` migration.
     - ``internalize_candidate`` — no external references at all. Default
       verdict is flip to ``internal``.
+    - ``blocked`` — would have been an ``internalize_candidate`` but at
+      least one still-public declaration mentions this type on its
+      signature (property type, constructor parameter, function
+      parameter, function return, supertype, type-argument). Flipping
+      ``internal`` on this declaration alone would break the holder's
+      public ABI. ``holder_chain`` carries the (truncated) list of
+      holders so the row can render the chain inline.
     - ``keep_public_contract`` — has non-test external references.
     """
 
@@ -91,6 +116,7 @@ class VisibilityFinding:
     evidence: str
     di_markers: tuple[str, ...] = ()
     consumer_modules: tuple[str, ...] = ()
+    holder_chain: tuple[HolderEdge, ...] = ()
 
 
 @dataclass(frozen=True)
